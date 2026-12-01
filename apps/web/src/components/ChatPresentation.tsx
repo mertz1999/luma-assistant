@@ -1,4 +1,5 @@
-import { isValidElement, type ReactNode } from "react";
+import { defaultUrlTransform } from "react-markdown";
+import { isValidElement, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { resolveTextDirection } from "@/lib/textDirection";
@@ -41,12 +42,16 @@ function flattenMarkdownText(children: ReactNode): string {
   return "";
 }
 
-export function MarkdownMessage({ text, allowImages = true }: { text: string; allowImages?: boolean }): JSX.Element {
+export function MarkdownMessage({ text, allowImages = true, allowLocalFiles = true }: { text: string; allowImages?: boolean; allowLocalFiles?: boolean }): JSX.Element {
+  const [fileError, setFileError] = useState<string | null>(null);
+  const canOpenFiles = allowLocalFiles && Boolean(window.lumaDesktop?.isLocal && window.lumaDesktop.openLocalFile);
+  const isFileLink = (href: string) => /^(?:file:\/\/|\/(?!\/))/i.test(href);
   const direction = resolveTextDirection(text);
   return (
     <div className="rich-text" dir={direction} lang={direction === "rtl" ? "fa" : undefined}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
+        urlTransform={(url, key) => canOpenFiles && key === "href" && isFileLink(url) ? url : defaultUrlTransform(url)}
         disallowedElements={allowImages ? undefined : ["img"]}
         components={{
           p: ({ children }) => <p className="mb-2 last:mb-0">{children}</p>,
@@ -62,6 +67,13 @@ export function MarkdownMessage({ text, allowImages = true }: { text: string; al
           a: ({ href, children }) => (
             <a
               href={href}
+              onClick={canOpenFiles && href && isFileLink(href) ? (event) => {
+                event.preventDefault();
+                setFileError(null);
+                void window.lumaDesktop!.openLocalFile(href).catch(error => {
+                  setFileError(error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "") : "Could not open this file.");
+                });
+              } : undefined}
               target="_blank"
               rel="noreferrer"
               className="font-medium text-brand underline underline-offset-2 hover:text-brand-dark dark:text-[#8fc5ff] dark:hover:text-[#bddcff]"
@@ -98,6 +110,7 @@ export function MarkdownMessage({ text, allowImages = true }: { text: string; al
       >
         {text}
       </ReactMarkdown>
+      {fileError ? <p role="alert" className="mt-2 text-sm text-danger-fg">{fileError}</p> : null}
     </div>
   );
 }

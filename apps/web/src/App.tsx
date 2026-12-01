@@ -1,3 +1,5 @@
+import { Extensions, NativeRequestDialog } from "./components/Extensions";
+import { findExtensionToken } from "./lib/extensions";
 import { ModelCatalogContext, ModelCatalogRefresh, ModelCatalogNotice, ModelEffortOptions, useModelCatalogState, useModelOptions } from "./lib/model-catalog";
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type DragEvent as ReactDragEvent, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
@@ -270,7 +272,7 @@ function removeLocalStorageWithLegacy(primaryKey: string, legacyKey: string): vo
   window.localStorage.removeItem(legacyKey);
 }
 
-type SlashCommandKey = "/mcp" | "/account" | "/status" | "/help" | "/speech" | "/plan";
+type SlashCommandKey = "/extensions" | "/skills" | "/plugins" | "/apps" | "/mcp" | "/account" | "/status" | "/help" | "/speech" | "/plan";
 
 type SlashCommandSuggestion = {
   key: SlashCommandKey;
@@ -337,6 +339,10 @@ declare global {
 }
 
 const slashCommandSuggestions: SlashCommandSuggestion[] = [
+  { key: "/extensions", title: "Extensions", description: "Manage this host's skills, plugins, and apps." },
+  { key: "/skills", title: "Skills", description: "Browse installed skills." },
+  { key: "/plugins", title: "Plugins", description: "Browse and manage native plugins." },
+  { key: "/apps", title: "Apps", description: "Browse connected apps and tools." },
   { key: "/plan", title: "Planning workflow", description: "Enable the protected planning flow for your next message." },
   { key: "/status", title: "System status", description: "Show both account and MCP status." },
   { key: "/account", title: "Account status", description: "Show Codex account/login status." },
@@ -346,7 +352,8 @@ const slashCommandSuggestions: SlashCommandSuggestion[] = [
 ];
 
 function normalizeSlashCommand(raw: string): SlashCommandKey | null {
-  const lower = raw.toLowerCase();
+  const lower = raw.toLowerCase().replace(/^\/luma:/, "/");
+  if (["/extensions", "/skills", "/plugins", "/apps"].includes(lower)) return lower as SlashCommandKey;
   if (lower === "/plan") return "/plan";
   if (lower === "/status") return "/status";
   if (lower === "/account" || lower === "/account-status") return "/account";
@@ -1258,6 +1265,7 @@ function isSystemSkill(skill: SkillListItem): boolean {
 }
 
 function skillIdentityKey(skill: SkillListItem): string {
+  if (skill.runner) return `${skill.runner}:${skill.id}`;
   const parts = skill.path.split(/[\\/]/).filter(Boolean);
   const runtimeIndex = parts.findIndex((part) => part === ".codex" || part === ".claude");
   const skillsIndex = runtimeIndex >= 0 ? parts.indexOf("skills", runtimeIndex) : -1;
@@ -1301,17 +1309,8 @@ type SkillQueryToken = {
   query: string;
 };
 
-function findSkillQueryToken(value: string): SkillQueryToken | null {
-  for (let index = value.length - 1; index >= 0; index -= 1) {
-    if (value[index] !== "@") continue;
-    if (value[index + 1] === "@") continue;
-    if (index > 0 && !/\s/.test(value[index - 1])) continue;
-    const token = value.slice(index + 1);
-    if (/\s/.test(token)) return null;
-    if (token.startsWith("@")) return null;
-    return { start: index, end: value.length, query: token };
-  }
-  return null;
+function findSkillQueryToken(value: string, runner: RunRunner = "codex"): SkillQueryToken | null {
+  return findExtensionToken(value, runner);
 }
 
 function findAgentQueryToken(value: string): SkillQueryToken | null {
@@ -2100,6 +2099,8 @@ export function App(): JSX.Element {
     setPromptState(next);
   }, []);
   const [skillCatalog, setSkillCatalog] = useState<SkillListItem[]>([]);
+  const [extensionsOpen, setExtensionsOpen] = useState(false);
+  const skillRequestRef = useRef(0);
   const [skillsLoading, setSkillsLoading] = useState(false);
   const [skillsError, setSkillsError] = useState<string | null>(null);
   const [skillPickerOpen, setSkillPickerOpen] = useState(false);
@@ -2107,7 +2108,7 @@ export function App(): JSX.Element {
   const [newSessionProjectId, setNewSessionProjectId] = useState<string | null>(null);
   const [newSessionUseCustomModel, setNewSessionUseCustomModel] = useState(false);
   const [selectedSkills, setSelectedSkills] = useState<SkillListItem[]>([]);
-  const [showSystemSkills, setShowSystemSkills] = useState(false);
+  const [showSystemSkills, setShowSystemSkills] = useState(true);
   const [highlightedSkillIndex, setHighlightedSkillIndex] = useState(0);
   const [agents, setAgents] = useState<AgentListItem[]>([]);
   const [agentPickerOpen, setAgentPickerOpen] = useState(false);
@@ -2741,6 +2742,17 @@ export function App(): JSX.Element {
   }, [authReady, isAuthenticated]);
 
   useEffect(() => {
+    if (!authReady || !isAuthenticated) return;
+    setSkillCatalog([]);
+    setSelectedSkills(current => current.filter(skill => !skill.runner || skill.runner === runner));
+    void refreshSkillCatalog();
+    const refresh = () => { if (document.visibilityState === "visible") void refreshSkillCatalog(); };
+    const timer = window.setInterval(refresh, 60_000);
+    window.addEventListener("focus", refresh);
+    return () => { ++skillRequestRef.current; window.clearInterval(timer); window.removeEventListener("focus", refresh); };
+  }, [authReady, isAuthenticated, activeWorkspace, runner]);
+
+  useEffect(() => {
     if (!authReady || !isAuthenticated || sidebarMode !== "agents") return;
     void ensureAppDefaults().then(() => refreshAgentSchedules());
     const timer = window.setInterval(() => {
@@ -2834,7 +2846,7 @@ export function App(): JSX.Element {
     return slashCommandSuggestions.filter((item) => item.key.startsWith(token) || item.key.includes(token));
   }, [prompt]);
   const agentQueryToken = useMemo(() => findAgentQueryToken(prompt), [prompt]);
-  const skillQueryToken = useMemo(() => findSkillQueryToken(prompt), [prompt]);
+  const skillQueryToken = useMemo(() => findSkillQueryToken(prompt, runner), [prompt, runner]);
   const visibleSkillCatalog = useMemo(() => dedupeSkillCatalog(skillCatalog), [skillCatalog]);
   const selectedSkillKeys = useMemo(() => {
     const keys = new Set<string>();
@@ -2848,6 +2860,7 @@ export function App(): JSX.Element {
   const filteredSkills = useMemo(() => {
     const query = (skillQueryToken?.query || "").toLowerCase();
     return visibleSkillCatalog
+      .filter((skill) => skill.enabled !== false && skill.callable !== false)
       .filter((skill) => showSystemSkills || !isSystemSkill(skill))
       .filter((skill) => !selectedSkillKeys.has(skillIdentityKey(skill)))
       .filter((skill) => {
@@ -3135,18 +3148,20 @@ export function App(): JSX.Element {
     try { return await request; } finally { appDefaultsRequestRef.current = null; }
   }
 
-  async function refreshSkillCatalog(workspace = activeWorkspace): Promise<void> {
-    const resolvedWorkspace = workspace || await ensureAppDefaults();
-    if (!resolvedWorkspace) return;
+  async function refreshSkillCatalog(workspace = activeWorkspace, force = false): Promise<void> {
+    const requestId = ++skillRequestRef.current;
+    const resolvedWorkspace = workspace;
     setSkillsLoading(true);
     try {
-      const payload = await getSkills(resolvedWorkspace);
+      const payload = await getSkills(resolvedWorkspace, runner, force);
+      if (requestId !== skillRequestRef.current) return;
       setSkillCatalog(payload.skills);
-      setSkillsError(null);
+      if (!resolvedWorkspace && payload.workspace) { setWorkspace(payload.workspace); activeWorkspaceRef.current = payload.workspace; }
+      setSkillsError(payload.errors?.join(" ") || null);
     } catch (error) {
-      setSkillsError(error instanceof Error ? error.message : "Failed to load skills");
+      if (requestId === skillRequestRef.current) setSkillsError(error instanceof Error ? error.message : "Failed to load skills");
     } finally {
-      setSkillsLoading(false);
+      if (requestId === skillRequestRef.current) setSkillsLoading(false);
     }
   }
 
@@ -3168,7 +3183,7 @@ export function App(): JSX.Element {
     try {
       const [agentPayload, skillsPayload] = await Promise.all([
         reloadAgentsAndSkills(),
-        getSkills(activeWorkspace),
+        getSkills(activeWorkspace, runner, true),
       ]);
       applyAgentScheduleState(agentPayload);
       setSkillCatalog(skillsPayload.skills);
@@ -3800,18 +3815,25 @@ export function App(): JSX.Element {
     if (findAgentQueryToken(value)) {
       setAgentPickerOpen(true);
       setSkillPickerOpen(false);
-    } else if (findSkillQueryToken(value)) {
+    } else if (findSkillQueryToken(value, runner)) {
       setSkillPickerOpen(true);
       setAgentPickerOpen(false);
     }
   }
 
   function selectSkill(skill: SkillListItem): void {
+    if (skill.kind === "command") {
+      setPrompt(current => {
+        const token = findSkillQueryToken(current, runner);
+        return token ? `${current.slice(0, token.start)}${skill.command || `/${skill.name}`} ` : `${skill.command || `/${skill.name}`} ${current}`;
+      });
+      setSkillPickerOpen(false); setHighlightedSkillIndex(0); return;
+    }
     setSelectedSkills((current) => {
       if (current.some((item) => item.id === skill.id)) return current;
       return [...current, skill].slice(0, 20);
     });
-    setPrompt((current) => removeSkillQueryToken(current, findSkillQueryToken(current)));
+    setPrompt((current) => removeSkillQueryToken(current, findSkillQueryToken(current, runner)));
     setSkillPickerOpen(false);
     setHighlightedSkillIndex(0);
   }
@@ -3980,6 +4002,7 @@ export function App(): JSX.Element {
   }
 
   async function runSlashCommand(command: SlashCommandKey, sessionKey: string, rawInput?: string): Promise<void> {
+    if (["/extensions", "/skills", "/plugins", "/apps"].includes(command)) { setExtensionsOpen(true); return; }
     scrollTimelineToBottom("auto");
     const now = Date.now();
     const messageId = `${now}_${Math.random().toString(36).slice(2, 7)}`;
@@ -4138,12 +4161,13 @@ export function App(): JSX.Element {
     }
 
     const trimmedPrompt = originalPrompt.trim();
-    const slashCommand = parseSlashCommand(originalPrompt);
+    const nativeCommand = runner === "claude" && skillCatalog.some(s => s.command === originalPrompt.trim().split(/\s+/)[0]);
+    const slashCommand = nativeCommand ? null : parseSlashCommand(originalPrompt);
     const sessionKey = selectedSessionId || draftSessionKey;
     const selectedSkillRefs = selectedSkills.map(selectedSkillRef);
     const selectedAgentRefs = selectedPromptAgents.map(selectedAgentRef);
 
-    if (trimmedPrompt.startsWith("/") && !slashCommand) {
+    if (trimmedPrompt.startsWith("/") && !slashCommand && runner !== "claude") {
       const now = Date.now();
       const messageId = `${now}_${Math.random().toString(36).slice(2, 7)}`;
       pushSlashEntries(sessionKey, [
@@ -4897,7 +4921,8 @@ export function App(): JSX.Element {
               </>
             )
           ) : <CenterPanel
-            headerAction={keepScreenOnAction}
+            headerAction={<>{keepScreenOnAction}{isDesktopLocal ? <Button type="button" variant="ghost" size="sm" onClick={() => setExtensionsOpen(true)} title="Skills, plugins, and apps">Extensions</Button> : null}</>}
+            onOpenExtensions={isDesktopLocal ? undefined : () => setExtensionsOpen(true)}
             loading={loading || Boolean(selectedSessionId && loadingMessagesByRunId[selectedSessionId] && timeline.length === 0)}
             loadingOlderMessages={Boolean(selectedSessionId && loadingMessagesByRunId[selectedSessionId] && timeline.length > 0)}
             selectedSession={selectedSession}
@@ -4940,7 +4965,7 @@ export function App(): JSX.Element {
             agentPickerOpen={agentPickerOpen}
             highlightedSkillIndex={highlightedSkillIndex}
             highlightedAgentIndex={highlightedAgentIndex}
-            onRefreshSkills={refreshSkillCatalog}
+            onRefreshSkills={() => refreshSkillCatalog(activeWorkspace, true)}
             onToggleShowSystemSkills={() => setShowSystemSkills((current) => !current)}
             onSelectSkill={selectSkill}
             onRemoveSelectedSkill={removeSelectedSkill}
@@ -5035,6 +5060,12 @@ export function App(): JSX.Element {
         ) : null}
       </div>
 
+      <Extensions open={extensionsOpen} setOpen={setExtensionsOpen} runner={runner} workspace={activeWorkspace} onChanged={() => void refreshSkillCatalog(activeWorkspace, true)} onUse={item => {
+        if (item.runner && item.runner !== runner) setRunner(item.runner);
+        setSkillCatalog(current => current.some(s => s.id === item.id) ? current : [...current, item]);
+        selectSkill(item);
+      }} />
+      <NativeRequestDialog />
       <ProjectMemoryDialog />
       {!isDesktopLocal ? <RemoteMacs open={remoteMacsOpen} setOpen={setRemoteMacsOpen} workspace={remoteWorkspace} /> : null}
       <VoiceSettings open={voiceSettingsOpen} setOpen={setVoiceSettingsOpen} settings={speechSettings.data} loading={speechSettings.isLoading} />
@@ -5831,6 +5862,7 @@ function ImageAttachmentPreview({ attachment, workspace }: ImageAttachmentPrevie
 
 type CenterPanelProps = {
   headerAction?: ReactNode;
+  onOpenExtensions?: () => void;
   loading: boolean;
   loadingOlderMessages: boolean;
   selectedSession: SessionCard | null;
@@ -6339,7 +6371,18 @@ function CenterPanel(props: CenterPanelProps): JSX.Element {
             >
               <ModelEffortOptions runner={props.runner} model={props.model} value={props.reasoningEffort} />
             </select>
-            <ModelCatalogRefresh runner={props.runner} compact />
+            {props.onOpenExtensions ? (
+              <div className="inline-flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={props.onOpenExtensions}
+                  className="rounded px-1.5 py-1 text-[11px] font-medium text-foreground/70 hover:bg-control-hover hover:text-foreground"
+                >
+                  Extensions
+                </button>
+                <ModelCatalogRefresh runner={props.runner} compact />
+              </div>
+            ) : <ModelCatalogRefresh runner={props.runner} compact />}
             {props.runner === "claude" && !props.claudeEffortFlagSupported ? (
               <span className="rounded-md bg-amber-500/12 px-2 py-1 text-[11px] text-amber-700 dark:text-amber-300" title="Claude effort flag support was not detected; Luma uses CLAUDE_CODE_EFFORT_LEVEL. Check model discovery for CLI errors.">
                 env fallback
@@ -6405,7 +6448,7 @@ function CenterPanel(props: CenterPanelProps): JSX.Element {
                   className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-card-border bg-surface-2/80 px-2 py-1 text-xs text-foreground"
                   title={skill.path}
                 >
-                  <AtSign className="h-3.5 w-3.5 text-foreground/60" />
+                  <span className="text-foreground/60">{props.runner === "codex" ? "$" : "@"}</span>
                   <span className="max-w-[220px] truncate">{skill.name}</span>
                   <button
                     type="button"
@@ -6603,7 +6646,7 @@ function CenterPanel(props: CenterPanelProps): JSX.Element {
                 <Dialog.Title className="flex items-center justify-between gap-2 px-1 pb-2 text-xs font-semibold text-foreground/80">
                   <span className="inline-flex items-center gap-1.5">
                     <AtSign className="h-3.5 w-3.5" />
-                    Skills
+                    {props.runner === "claude" ? "Claude skills and apps" : "Codex skills and apps"}
                   </span>
                   <div className="flex shrink-0 items-center gap-1">
                     <button
@@ -6635,10 +6678,11 @@ function CenterPanel(props: CenterPanelProps): JSX.Element {
                 </Dialog.Description>
 
                 {props.skillsError ? (
-                  <div className="rounded-md border border-rose-200 bg-rose-50 px-2 py-2 text-xs text-rose-800 dark:border-danger-fg/40 dark:bg-danger-bg/80 dark:text-danger-fg">
-                    {props.skillsError}
+                  <div role="status" title={props.skillsError} className="mb-1 px-2 py-1 text-xs text-foreground/65">
+                    {props.skillCatalog.length ? "Some extensions couldn’t load. See Extensions for details." : props.skillsError}
                   </div>
-                ) : props.filteredSkills.length > 0 ? (
+                ) : null}
+                {props.filteredSkills.length > 0 ? (
                   <div className="max-h-[292px] space-y-1 overflow-auto pr-1 max-sm:max-h-[240px] max-sm:space-y-0.5">
                     {props.filteredSkills.map((skill, index) => (
                       <button
@@ -6662,7 +6706,7 @@ function CenterPanel(props: CenterPanelProps): JSX.Element {
                       </button>
                     ))}
                   </div>
-                ) : (
+                ) : !props.skillsError || props.skillCatalog.length > 0 ? (
                   <div className="rounded-md border border-dashed border-card-border px-2 py-3 text-center text-xs text-foreground/60">
                     {props.skillsLoading
                       ? "Loading skills..."
@@ -6672,11 +6716,11 @@ function CenterPanel(props: CenterPanelProps): JSX.Element {
                           ? "No matching skills."
                           : "No matching non-system skills."}
                   </div>
-                )}
+                ) : null}
               </Dialog.Content>
             </Dialog.Root>
 
-            {props.slashSuggestions.length > 0 ? (
+            {props.slashSuggestions.length > 0 && !props.skillPickerOpen ? (
               <div className="absolute bottom-full left-0 right-12 z-10 mb-2 space-y-1 rounded-md border border-card-border bg-surface-1 p-2 shadow-lg">
                 {props.slashSuggestions.map((item) => (
                   <button
@@ -6697,7 +6741,7 @@ function CenterPanel(props: CenterPanelProps): JSX.Element {
               ref={composerTextareaRef}
               rows={1}
               className="composer-input min-h-[44px] w-full resize-none rounded-lg border border-card-border bg-surface-1 px-3 py-2 text-base outline-none transition focus:border-brand focus:ring-2 focus:ring-brand/20 md:text-sm"
-              placeholder="Type / for commands"
+              placeholder={props.runner === "claude" ? "Message Claude · / skills · @ apps" : "Message Codex · $ skills and apps · / commands"}
               value={props.prompt}
               dir={composerDirection}
               lang={composerDirection === "rtl" ? "fa" : undefined}

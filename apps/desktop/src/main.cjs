@@ -4,9 +4,10 @@ const path = require('node:path');
 const os = require('node:os');
 const { createHash, randomBytes } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
-const { spawnSync } = require('node:child_process');
+const { spawnSync, execFile } = require('node:child_process');
 const { normalizeCloudUrl, connectionHost, readSettings, writePrivateJson, canonicalFolder, readFolders, sandboxModes } = require('./config.cjs');
 const { RemoteDesktop } = require('./remote.cjs');
+const { openFileLink } = require('./file-links.cjs');
 
 app.setName('Luma Desktop');
 if (process.env.LUMA_DESKTOP_USER_DATA) app.setPath('userData', path.resolve(process.env.LUMA_DESKTOP_USER_DATA));
@@ -17,7 +18,8 @@ const userData = app.getPath('userData');
 const settingsFile = path.join(userData, 'connections.json');
 const foldersFile = path.join(userData, 'enabled-folders.json');
 const runtimeDir = path.join(userData, 'runtime');
-const codexHome = path.join(runtimeDir, 'codex');
+const legacyCodexHome = path.join(runtimeDir, 'codex');
+const codexHome = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
 const legacyClaudeHome = path.join(runtimeDir, 'claude');
 const claudeConfigOverride = process.env.CLAUDE_CONFIG_DIR;
 const claudeHome = claudeConfigOverride || path.join(os.homedir(), '.claude');
@@ -163,7 +165,12 @@ async function startEngine() {
       fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
     }
     if (!fs.existsSync(foldersFile)) writePrivateJson(foldersFile, []);
-    // Import only login credentials. Global MCP/configuration cannot grant local tools extra access.
+    // Reuse this Mac's native runner installations; cloud hosts keep their own profiles.
+    // Preserve chats created with older Luma versions without replacing native history.
+    const legacySessions = path.join(legacyCodexHome, 'sessions');
+    if (path.resolve(legacyCodexHome) !== path.resolve(codexHome) && fs.existsSync(legacySessions)) {
+      fs.cpSync(legacySessions, path.join(codexHome, 'sessions'), { recursive: true, force: false, errorOnExist: false });
+    }
     const existingAuth = path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'auth.json');
     const privateAuth = path.join(codexHome, 'auth.json');
     if (!fs.existsSync(privateAuth) && fs.existsSync(existingAuth)) {
@@ -280,6 +287,12 @@ function installIpc() {
   const handle = (name, handler) => ipcMain.handle(name, async (event, ...args) => { trustedFrame(event); return handler(...args); });
   handle('luma:state', () => publicState());
   handle('luma:keep-screen-on', setKeepScreenOn);
+  handle('luma:open-file', target => {
+    if (settings.mode !== 'local') throw new Error('Local files can only be opened in This Mac mode.');
+    return openFileLink(target, readFolders(foldersFile), file => shell.openPath(file), file => new Promise(resolve => {
+      execFile('/usr/bin/open', ['-t', file], error => resolve(error ? error.message : ''));
+    }));
+  });
   handle('luma:set-default-sandbox', defaultSandbox => {
     if (settings.mode !== 'local' || !sandboxModes.includes(defaultSandbox)) throw new Error('Invalid local sandbox setting.');
     const next = { ...settings, defaultSandbox };

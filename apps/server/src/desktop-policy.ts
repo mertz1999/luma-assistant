@@ -78,6 +78,29 @@ function runnerProfile(runner: RunRunner): string {
   return fs.realpathSync(directory);
 }
 
+const marketplaceRootCache = new Map<string, { at: number; roots: string[] }>();
+function nativeMarketplaceRoots(executable: string, runtime: string, workspace: string): string[] {
+  const key = `${executable}:${runtime}:${workspace}`;
+  const cached = marketplaceRootCache.get(key);
+  if (cached && Date.now() - cached.at < 60_000) return cached.roots;
+  // This trusted CLI operation reads registry metadata only; it runs no model,
+  // plugin hooks, or MCP tools. The model process receives only those installed
+  // package directories, never general home-directory access.
+  const result = spawnSync(executable, ["plugin", "marketplace", "list", "--json"], {
+    cwd: workspace, env: { ...desktopRunnerEnvironment("codex"), CODEX_HOME: runtime }, encoding: "utf8", timeout: 2500, maxBuffer: 1024 * 1024,
+  });
+  const roots: string[] = [];
+  try {
+    for (const entry of JSON.parse(result.stdout || "{}").marketplaces || []) {
+      if (typeof entry.root !== "string") continue;
+      const directory = fs.realpathSync(entry.root);
+      if (directory !== path.parse(directory).root && directory !== os.homedir() && fs.statSync(directory).isDirectory()) roots.push(directory);
+    }
+  } catch { /* Unavailable native metadata does not expand access. */ }
+  marketplaceRootCache.set(key, { at: Date.now(), roots });
+  return roots;
+}
+
 function desktopSandboxProfile(root: string, executable: string, readOnly: boolean, runner: RunRunner, readableFile?: string): string {
   const runtime = runnerProfile(runner);
   const temporary = fs.realpathSync(process.env.TMPDIR || os.tmpdir());
@@ -85,6 +108,21 @@ function desktopSandboxProfile(root: string, executable: string, readOnly: boole
   if (!resolvedExecutable) throw new Error(`Executable not found: ${executable}`);
   const executableRoot = path.dirname(fs.realpathSync(resolvedExecutable));
   const readRoots = ["/System", "/usr", "/bin", "/sbin", "/Library", "/Applications", "/opt", "/private/etc", "/private/var/db", "/dev", executableRoot, root, runtime, temporary];
+  // Native Codex also discovers standalone skills outside CODEX_HOME.
+  // Only installed skill directories (including their explicit symlink targets) are readable.
+  if (runner === "codex") {
+    const isCodexCli = /^codex(?:\.exe)?$/i.test(path.basename(resolvedExecutable)) || resolvedExecutable === process.env.CODEX_PATH;
+    if (isCodexCli) readRoots.push(...nativeMarketplaceRoots(resolvedExecutable, runtime, root));
+    const bundledPlugins = path.join(os.homedir(), ".cache", "codex-runtimes", "codex-primary-runtime", "plugins");
+    if (fs.existsSync(bundledPlugins)) readRoots.push(fs.realpathSync(bundledPlugins));
+    for (const folder of [path.join(os.homedir(), ".agents", "skills"), path.join(runtime, "skills")]) {
+      if (!fs.existsSync(folder)) continue;
+      readRoots.push(fs.realpathSync(folder));
+      for (const entry of fs.readdirSync(folder)) {
+        try { const target = fs.realpathSync(path.join(folder, entry)); if (fs.statSync(target).isDirectory()) readRoots.push(target); } catch { /* Broken installed links are ignored. */ }
+      }
+    }
+  }
   const writeRoots = [runtime, temporary, ...(readOnly ? [] : [root])];
   const gitConfigFiles = [".gitconfig", ".gitignore_global", ".config/git/config", ".config/git/ignore", ".config/git/attributes"].map(file => path.join(os.homedir(), file));
   const readFiles = [...gitConfigFiles];

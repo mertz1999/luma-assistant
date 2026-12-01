@@ -380,7 +380,7 @@ export function RemoteConversation({ device, session, leftSidebarOpen, onOpenSid
               <div key={message.id} className={chatMessageAlignment(message.role)}>
                 <article className={chatMessageClass(message.role, message.deliveryStatus === "failed")}>
                   {message.role === "assistant" || message.role === "plan" ? (
-                    <div className="break-words text-[15px] leading-7"><MarkdownMessage text={message.text} allowImages={false} /></div>
+                    <div className="break-words text-[15px] leading-7"><MarkdownMessage text={message.text} allowImages={false} allowLocalFiles={false} /></div>
                   ) : <p dir="auto" className="whitespace-pre-wrap break-words">{message.text}</p>}
                   {message.role === "user" && message.deliveryStatus !== "sent" ? (
                     <div className="mt-1 text-right text-[11px] text-foreground/70">

@@ -18,6 +18,11 @@ import jwt from "jsonwebtoken";
 import type { IPty } from "node-pty";
 import { openMessageDatabase, type MessageDatabase } from "./message-db.js";
 import { ModelCatalogService } from "./model-catalog.js";
+import { ExtensionService, extensionId } from "./extensions.js";
+import { NativeRpc } from "./native-rpc.js";
+import { runCodexApp } from "./codex-app-run.js";
+import { nativeRequests } from "./native-requests.js";
+import { handleClaudeControl } from "./claude-control.js";
 import { CloudSessions } from "./cloud-sessions.js";
 import { RemoteRelay } from "./remote-relay.js";
 import { createSpeechRouter } from "./speech.js";
@@ -301,6 +306,8 @@ type CodexActiveRun = {
 };
 
 type ClaudeActiveRun = {
+  initialPrompt?: string;
+  initTimer?: NodeJS.Timeout;
   runner: "claude";
   process: ChildProcess;
   stdoutBuffer: string;
@@ -1207,39 +1214,16 @@ function syncRepoSkills(): SkillSyncResult {
   return result;
 }
 
-function resolveSelectedSkills(workspace: string, selected: unknown): ResolvedSkill[] {
+function resolveSelectedSkills(workspace: string, selected: unknown, runner: RunRunner = "codex"): ResolvedSkill[] {
   const refs = normalizeSelectedSkillRefs(selected);
-  if (refs.length === 0) return [];
-
-  const catalogByPath = new Map(discoverSkills(workspace).map((skill) => [skill.path, skill]));
-  const resolved = new Map<string, ResolvedSkill>();
-  for (const ref of refs) {
-    const canonicalPath = canonicalizeExistingPath(ref.path);
-    if (!canonicalPath) {
-      throw new SkillResolutionError(`Selected skill is not readable or no longer exists: ${ref.path}`);
-    }
-
-    const expectedId = skillIdForPath(canonicalPath);
-    if (ref.id !== expectedId) {
-      throw new SkillResolutionError(`Selected skill id does not match path: ${ref.path}`);
-    }
-
-    const item = catalogByPath.get(canonicalPath);
-    if (!item) {
-      throw new SkillResolutionError(`Selected skill is outside the configured skill roots: ${ref.path}`);
-    }
-
-    let content = "";
-    try {
-      content = fs.readFileSync(canonicalPath, "utf8");
-    } catch {
-      throw new SkillResolutionError(`Selected skill is not readable: ${ref.path}`);
-    }
-
-    resolved.set(canonicalPath, { item, content });
-  }
-
-  return [...resolved.values()].sort((a, b) => a.item.path.localeCompare(b.item.path));
+  if (!refs.length) return [];
+  const native = extensionService.peek(runner, workspace);
+  const catalog = native ? [...native.skills, ...native.apps] : discoverSkills(workspace).filter(s => !s.source.startsWith(runner === "claude" ? "codex" : "claude"));
+  return refs.map(ref => {
+    const item = catalog.find(item => item.id === ref.id && item.path === ref.path);
+    if (!item || item.enabled === false || item.callable === false) throw new SkillResolutionError("This skill or app is unavailable in the selected runner and folder. Refresh Extensions and select it again.");
+    return { item, content: runner === "cursor" ? fs.readFileSync(item.path, "utf8") : "" };
+  });
 }
 
 function resolveSelectedAgents(selected: unknown): ResolvedAgent[] {
@@ -1619,6 +1603,17 @@ const modelCatalogService = new ModelCatalogService({
   },
 });
 
+const extensionService = new ExtensionService({
+  host: desktopMode ? "desktop" : "cloud", cacheFile: path.join(dataDir, "extensions.json"),
+  profile: runner => runner === "claude" ? process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude") : process.env.CODEX_HOME || path.join(os.homedir(), ".codex"),
+  command: (runner, workspace, args, write = false) => {
+    const executable = runner === "claude" ? CLAUDE_CODE_EXECUTABLE || "claude" : CODEX_PATH;
+    const sandbox = write ? "workspace-write" : "read-only";
+    return { ...desktopCommand(executable, args, workspace, sandbox, runner), cwd: workspace,
+      env: runner === "claude" ? buildClaudeEnvironment(sandbox) : desktopRunnerEnvironment("codex", sandbox) };
+  },
+});
+
 function getChildPids(pid: number): number[] {
   const result = spawnSync("pgrep", ["-P", String(pid)], { encoding: "utf8" });
   if (result.status !== 0 || !result.stdout) return [];
@@ -1835,7 +1830,7 @@ class RunManager extends EventEmitter {
       }
     }
     const resolvedAttachments = resolveRunAttachments(effectiveConfig);
-    const resolvedSkills = resolveSelectedSkills(effectiveConfig.workspace, effectiveConfig.skills);
+    const resolvedSkills = resolveSelectedSkills(effectiveConfig.workspace, effectiveConfig.skills, effectiveConfig.runner);
     const resolvedAgents = resolveSelectedAgents(effectiveConfig.agents);
     const imageSessionId = effectiveConfig.sessionId || "";
     const promptWithImageContext = imageSessionId
@@ -1847,7 +1842,7 @@ class RunManager extends EventEmitter {
       ? buildPlanModePrompt(promptBase, planModeInstructions)
       : promptBase;
     const promptWithAgents = buildAgentBackedPrompt(promptWithPlan, resolvedAgents);
-    const promptWithSkills = buildSkillBackedPrompt(promptWithAgents, resolvedSkills);
+    const promptWithSkills = effectiveConfig.runner === "cursor" ? buildSkillBackedPrompt(promptWithAgents, resolvedSkills) : promptWithAgents;
     const projectContext = binding.projectId ? projectStore.context(runId, binding.id, binding.projectId, effectiveConfig.prompt).prompt : "";
     const contextualPrompt = projectContext ? `${projectContext}\n\nCurrent user request:\n${promptWithSkills}` : promptWithSkills;
     const prompt = effectiveConfig.runner === "cursor"
@@ -1855,9 +1850,6 @@ class RunManager extends EventEmitter {
       : desktopMode && effectiveConfig.runner === "codex"
         ? `${contextualPrompt}\n\nReuse prior check results while the underlying state is unchanged. If progress is blocked, report what you verified and what is blocking the work.`
         : contextualPrompt;
-    const imageArgs = resolvedAttachments
-      .filter((attachment) => attachment.ref.kind === "image")
-      .flatMap((attachment) => ["-i", attachment.absolutePath]);
     const record: RunRecord = {
       id: runId,
       createdAt: Date.now(),
@@ -1892,114 +1884,28 @@ class RunManager extends EventEmitter {
       return record;
     }
 
-    // Restricted desktop runs use one macOS sandbox for the complete process tree.
-    const codexSandbox = desktopMode ? "danger-full-access" : effectiveConfig.sandbox;
-    const args = effectiveConfig.sessionId
-      ? [
-          "exec",
-          "resume",
-          "--json",
-          "--skip-git-repo-check",
-          "-m",
-          effectiveConfig.model,
-          "-c",
-          `model_reasoning_effort=${JSON.stringify(effectiveConfig.reasoningEffort)}`,
-          "-c",
-          `approval_policy=${JSON.stringify(effectiveConfig.approvalPolicy)}`,
-          "-c",
-          `sandbox_mode=${JSON.stringify(codexSandbox)}`,
-          ...imageArgs,
-          "--",
-          effectiveConfig.sessionId,
-          prompt,
-        ]
-      : [
-          "exec",
-          "--json",
-          "--skip-git-repo-check",
-          "-C",
-          effectiveConfig.workspace,
-          "-m",
-          effectiveConfig.model,
-          "-c",
-          `model_reasoning_effort=${JSON.stringify(effectiveConfig.reasoningEffort)}`,
-          "-s",
-          codexSandbox,
-          "-c",
-          `approval_policy=${JSON.stringify(effectiveConfig.approvalPolicy)}`,
-          ...imageArgs,
-          "--",
-          prompt,
-        ];
-
-    if (binding.projectId) args.splice(args.indexOf("--"), 0, ...codexMemoryArgs(memoryRuntime.url));
+    const args = ["app-server"];
+    if (binding.projectId) args.push(...codexMemoryArgs(memoryRuntime.url));
     const command = desktopCommand(this.codexPath, args, effectiveConfig.workspace, effectiveConfig.sandbox);
-    const child = spawn(command.executable, command.args, {
-      cwd: effectiveConfig.workspace,
-      stdio: ["ignore", "pipe", "pipe"],
-      env: scopedRunnerEnvironment(desktopRunnerEnvironment("codex", effectiveConfig.sandbox), memoryRuntime.environment(runId)),
-    });
-    if (!child.stdout || !child.stderr) {
-      throw new Error("Failed to initialize codex process streams");
-    }
-
-    this.activeRuns.set(runId, {
-      runner: "codex", process: child, stdoutBuffer: "", stopRequested: false,
-      commands: desktopMode ? new CodexCommandLoop() : undefined,
-    });
+    const rpc = new NativeRpc({ ...command, cwd: effectiveConfig.workspace, env: scopedRunnerEnvironment(desktopRunnerEnvironment("codex", effectiveConfig.sandbox), memoryRuntime.environment(runId)) });
+    const child = rpc.child;
+    this.activeRuns.set(runId, { runner: "codex", process: child, stdoutBuffer: "", stopRequested: false, commands: desktopMode ? new CodexCommandLoop() : undefined });
     this.updateRun(runId, { status: "running" });
     this.emitSse({ kind: "run.started", runId, at: Date.now(), payload: { config: effectiveConfig } });
     const startedRun = this.runs.get(runId);
-    if (startedRun) {
-      this.emit("run.lifecycle", { kind: "started", run: startedRun, previous: null } as RunLifecycleEvent);
-    }
-
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => {
-      const active = this.activeRuns.get(runId);
-      if (!active || active.runner !== "codex") return;
-      active.stdoutBuffer += chunk;
-      let idx = active.stdoutBuffer.indexOf("\n");
-      while (idx >= 0) {
-        const line = active.stdoutBuffer.slice(0, idx).trim();
-        active.stdoutBuffer = active.stdoutBuffer.slice(idx + 1);
-        if (line.length > 0) this.handleStdoutLine(runId, line);
-        idx = active.stdoutBuffer.indexOf("\n");
-      }
+    if (startedRun) this.emit("run.lifecycle", { kind: "started", run: startedRun, previous: null } as RunLifecycleEvent);
+    rpc.onStderr = text => {
+      if (isBenignCodexStderr(text)) return;
+      const rendered = truncateText(text, STORED_EVENT_TEXT_MAX_CHARS);
+      this.appendEvent(runId, { source: "stderr", text: rendered });
+      this.emitSse({ kind: "run.stderr", runId, at: Date.now(), payload: { text: rendered } });
+    };
+    child.on("error", () => { const active = this.activeRuns.get(runId); if (active?.runner === "codex") active.cliError = "Cannot start Codex. Check its executable and permissions."; });
+    child.on("close", (code, signal) => { nativeRequests.removeRun(runId); this.finishCodexRun(runId, code, signal); });
+    void runCodexApp(rpc, runId, effectiveConfig, prompt, resolvedSkills.map(s => s.item), resolvedAttachments.filter(a => a.ref.kind === "image").map(a => a.absolutePath), parsed => this.handleStdoutLine(runId, JSON.stringify(parsed)), extensionService.peek("codex", effectiveConfig.workspace)?.extraSkillRoots, effectiveConfig.sessionId ? findCodexSessionFileById(effectiveConfig.sessionId) || undefined : undefined).catch(error => {
+      this.handleStdoutLine(runId, JSON.stringify({ type: "turn.failed", error: { message: error instanceof Error ? error.message : "Codex could not start the turn." } }));
+      rpc.close();
     });
-
-    child.stderr.on("data", (chunk: Buffer) => {
-      const text = chunk.toString("utf8");
-      for (const line of text.split(/\r?\n/)) {
-        if (!line.trim()) continue;
-        if (isBenignCodexStderr(line)) continue;
-        const rendered = truncateText(`${line}\n`, STORED_EVENT_TEXT_MAX_CHARS);
-        this.appendEvent(runId, { source: "stderr", text: rendered });
-        this.emitSse({ kind: "run.stderr", runId, at: Date.now(), payload: { text: rendered } });
-        const active = this.activeRuns.get(runId);
-        if (active?.runner === "codex" && !active.cliError && /^\s*error:/i.test(line)) active.cliError = truncateText(line.trim(), 600);
-        const currentRun = this.runs.get(runId);
-        if (currentRun) {
-          this.emit("run.stderrLine", { runId, run: currentRun, text: rendered } as RunStderrEvent);
-        }
-        this.checkApprovalSignal(runId, line, null);
-      }
-    });
-
-    child.on("error", (error) => {
-      const active = this.activeRuns.get(runId);
-      if (active?.runner === "codex") active.cliError = `Could not start Codex: ${error.message}`;
-    });
-    child.once("exit", (code, signal) => {
-      // Give the JSON stream time to drain. A detached tool can keep a pipe open.
-      const drain = setTimeout(() => {
-        child.stdout?.destroy();
-        child.stderr?.destroy();
-        this.finishCodexRun(runId, code, signal);
-      }, 1000).unref();
-      child.once("close", () => clearTimeout(drain));
-    });
-    child.on("close", (code, signal) => this.finishCodexRun(runId, code, signal));
 
     this.persistState();
     return record;
@@ -2398,12 +2304,18 @@ class RunManager extends EventEmitter {
 
   private startClaudeExecution(runId: string, effectiveConfig: RunConfig, prompt: string): void {
     const executable = CLAUDE_CODE_EXECUTABLE || "claude";
+    const selected = resolveSelectedSkills(effectiveConfig.workspace, effectiveConfig.skills, "claude").map(s => s.item);
+    const commands = selected.filter(s => s.kind === "command").map(s => s.command || `/${s.name}`);
+    if (commands.length) prompt = `${commands.join(" ")} ${prompt}`;
+    else if (/^\/[a-zA-Z0-9:_-]+/.test(effectiveConfig.prompt.trim()) && !prompt.trimStart().startsWith("/")) prompt = `${effectiveConfig.prompt.trim()}\n\nSession context:\n${prompt.replace(effectiveConfig.prompt, "")}`;
+    const apps = selected.filter(s => s.kind === "app");
+    if (apps.length) prompt += `\nUse these connected apps for this request: ${apps.map(s => s.name).join(", ")}.`;
     const effort = resolveClaudeCliEffort(effectiveConfig.reasoningEffort);
     const supportsEffort = claudeCliSupportsEffort(executable);
     const env = scopedRunnerEnvironment(buildClaudeEnvironment(effectiveConfig.sandbox), memoryRuntime.environment(runId));
     const permissionMode = effectiveConfig.planMode ? "dontAsk" : "bypassPermissions";
     const args = [
-      "-p",
+      "-p", "--input-format", "stream-json", "--permission-prompt-tool", "stdio",
       "--output-format",
       "stream-json",
       "--verbose",
@@ -2440,11 +2352,10 @@ class RunManager extends EventEmitter {
 
     if (effectiveConfig.sessionId) args.push("--resume", effectiveConfig.sessionId);
     if (desktopMode) args.push("--settings", '{"sandbox":{"enabled":false}}');
-    args.push("--", prompt);
     const command = desktopCommand(executable, args, effectiveConfig.workspace, effectiveConfig.sandbox, "claude", memoryConfigFile);
     const child = spawn(command.executable, command.args, {
       cwd: effectiveConfig.workspace,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe"],
       env,
     });
 
@@ -2453,7 +2364,7 @@ class RunManager extends EventEmitter {
     }
 
     const active: ClaudeActiveRun = {
-      runner: "claude",
+      runner: "claude", initialPrompt: prompt,
       process: child,
       stdoutBuffer: "",
       stderrBuffer: "",
@@ -2507,7 +2418,13 @@ class RunManager extends EventEmitter {
       this.updateRun(runId, { status: "failed", lastError: message.slice(0, 600) });
     });
 
-    child.on("exit", (code) => {
+    child.stdin?.on("error", () => {});
+    active.initTimer = setTimeout(() => {
+      this.updateRun(runId, { status: "failed", lastError: "Claude initialization timed out. Check its login and configuration." });
+      child.kill("SIGTERM");
+    }, 30_000);
+    child.stdin?.write(`${JSON.stringify({ type: "control_request", request_id: "luma_run_init", request: { subtype: "initialize", hooks: {} } })}\n`);
+    child.on("close", (code) => {
       this.finishClaudeExecution(runId, code);
     });
 
@@ -2518,6 +2435,7 @@ class RunManager extends EventEmitter {
     const active = this.activeRuns.get(runId);
     const stopRequested = Boolean(active?.stopRequested);
     if (active?.runner === "claude") {
+      clearTimeout(active.initTimer); nativeRequests.removeRun(runId);
       const trailingStdout = active.stdoutBuffer.trim();
       const trailingStderr = active.stderrBuffer.trim();
       if (trailingStdout) this.handleClaudeStdoutLine(runId, trailingStdout);
@@ -2535,7 +2453,7 @@ class RunManager extends EventEmitter {
       if (stoppedRun) {
         this.emit("run.lifecycle", { kind: "stopped", run: stoppedRun, previous: run } as RunLifecycleEvent);
       }
-    } else if (code === 0 && run.status !== "stopped") {
+    } else if (code === 0 && run.status !== "stopped" && run.status !== "failed") {
       this.updateRun(runId, {
         status: "completed",
         ...(run.lastError && isBenignCodexErrorItemText(run.lastError) ? { lastError: null } : {}),
@@ -2559,18 +2477,28 @@ class RunManager extends EventEmitter {
   }
 
   private handleClaudeStdoutLine(runId: string, line: string): void {
-    const storedLine = truncateText(line, STORED_EVENT_TEXT_MAX_CHARS);
-    this.appendEvent(runId, { source: "stdout", text: storedLine });
-    this.emitSse({ kind: "run.stdout", runId, at: Date.now(), payload: { text: storedLine } });
-
-    let message: Record<string, unknown>;
-    try {
-      message = JSON.parse(line) as Record<string, unknown>;
-    } catch {
+    let message: Record<string, any>;
+    try { message = JSON.parse(line); } catch { return; }
+    const active = this.activeRuns.get(runId);
+    if (active?.runner !== "claude") return;
+    const send = (value: unknown) => active.process.stdin?.write(`${JSON.stringify(value)}\n`);
+    if (message.type === "control_response") {
+      if (message.response?.request_id === "luma_run_init") {
+        clearTimeout(active.initTimer);
+        if (message.response.subtype !== "success") { this.updateRun(runId, { status: "failed", lastError: "Claude rejected initialization." }); active.process.kill("SIGTERM"); return; }
+        if (active.initialPrompt !== undefined) {
+          send({ type: "user", message: { role: "user", content: active.initialPrompt }, session_id: "", parent_tool_use_id: null });
+          delete active.initialPrompt;
+        }
+      }
       return;
     }
-
+    if (message.type === "control_request") { handleClaudeControl(runId, message, send); return; }
+    const storedLine = sanitizeStoredStdoutLine(line);
+    this.appendEvent(runId, { source: "stdout", text: storedLine });
+    this.emitSse({ kind: "run.stdout", runId, at: Date.now(), payload: { text: storedLine } });
     this.handleClaudeMessage(runId, message);
+    if (message.type === "result") { active.process.stdin?.end(); nativeRequests.removeRun(runId); }
   }
 
   private handleClaudeStderrLine(runId: string, line: string): void {
@@ -2814,6 +2742,7 @@ class RunManager extends EventEmitter {
 
     if (active.stopRequested) return true;
     active.stopRequested = true;
+    nativeRequests.removeRun(runId);
     if (active.runner === "codex") active.stopMessage = reason;
     this.killActiveRunProcess(active);
 
@@ -2833,6 +2762,7 @@ class RunManager extends EventEmitter {
 
   /** Immediately stop a run and mark it stopped (used by session delete / stuck Cursor). */
   forceStopRun(runId: string, reason?: string): void {
+    nativeRequests.removeRun(runId);
     const active = this.activeRuns.get(runId);
     if (active) {
       active.stopRequested = true;
@@ -3001,9 +2931,9 @@ class RunManager extends EventEmitter {
       this.updateRun(runId, patch);
     }
 
-    if (type === "turn.completed") {
+    if (type === "turn.completed" || type === "turn.usage") {
       const usage = parsed.usage as Record<string, unknown> | undefined;
-      this.updateRun(runId, {
+      if (usage) this.updateRun(runId, {
         usage: usage
           ? {
               inputTokens: toOptionalNumber(usage.input_tokens),
@@ -7888,21 +7818,45 @@ app.get("/api/cursor/models", async (_req, res) => {
   }));
 });
 
-app.get("/api/skills", (req, res) => {
-  latestSkillSyncResult = syncRepoSkills();
-  const requestedWorkspace = typeof req.query.workspace === "string" && req.query.workspace.trim()
-    ? req.query.workspace.trim()
-    : uiState.activeWorkspace;
-  const workspace = path.resolve(requestedWorkspace);
-  if (!fs.existsSync(workspace) || !fs.statSync(workspace).isDirectory()) {
-    res.status(400).json(apiErr("Workspace does not exist"));
-    return;
-  }
+app.get("/api/skills", async (req, res) => {
+  try {
+    const workspace = path.resolve(typeof req.query.workspace === "string" && req.query.workspace.trim() ? req.query.workspace : uiState.activeWorkspace);
+    if (!fs.statSync(workspace).isDirectory()) throw new Error("Workspace does not exist");
+    if (desktopMode) assertDesktopWorkspace(workspace);
+    const runner = req.query.runner === "claude" ? "claude" : req.query.runner === "cursor" ? "cursor" : "codex";
+    if (runner === "cursor") { res.json(apiOk({ skills: discoverSkills(workspace) })); return; }
+    const catalog = await extensionService.get(runner, workspace, req.query.refresh === "1");
+    res.json(apiOk({ skills: [...catalog.skills, ...catalog.apps], errors: catalog.errors, workspace }));
+  } catch (error) { res.status(400).json(apiErr(error instanceof Error ? error.message : "Cannot load skills.")); }
+});
 
-  const payload: SkillListResponse = {
-    skills: discoverSkills(workspace),
-  };
-  res.json(apiOk(payload));
+app.get("/api/extensions", async (req, res) => {
+  try {
+    const workspace = path.resolve(typeof req.query.workspace === "string" && req.query.workspace.trim() ? req.query.workspace : uiState.activeWorkspace);
+    if (!fs.statSync(workspace).isDirectory()) throw new Error("Workspace does not exist");
+    if (desktopMode) assertDesktopWorkspace(workspace);
+    const runner = req.query.runner === "claude" ? "claude" : "codex";
+    res.json(apiOk(await extensionService.get(runner, workspace, req.query.refresh === "1", req.query.available === "1")));
+  } catch (error) { res.status(400).json(apiErr(error instanceof Error ? error.message : "Cannot load extensions.")); }
+});
+app.post("/api/extensions/action", async (req, res) => {
+  try {
+    const { runner, action, id } = req.body || {};
+    if (!["codex", "claude"].includes(runner) || typeof action !== "string" || typeof id !== "string") throw new Error("Invalid extension action");
+    const workspace = path.resolve(typeof req.body.workspace === "string" && req.body.workspace.trim() ? req.body.workspace : uiState.activeWorkspace);
+    if (desktopMode) {
+      assertDesktopWorkspace(workspace);
+      if (action === "install-skill" || action === "marketplace-add" && path.isAbsolute(id)) assertDesktopWorkspace(id);
+    }
+    res.json(apiOk(await extensionService.action(runner, workspace, action, id) || {}));
+  } catch (error) { res.status(400).json(apiErr(error instanceof Error ? error.message : "Extension action failed.")); }
+});
+app.get("/api/extension-requests", (_req, res) => res.json(apiOk({ requests: nativeRequests.list() })));
+app.post("/api/extension-requests/:id", (req, res) => {
+  const answers: Record<string, string[]> = {};
+  for (const [key, value] of Object.entries(req.body?.answers || {})) if (Array.isArray(value) && value.every(v => typeof v === "string")) answers[key] = value;
+  if (!nativeRequests.answer(req.params.id, req.body?.accept === true, answers)) { res.status(404).json(apiErr("This request is no longer waiting.")); return; }
+  res.json(apiOk({}));
 });
 
 app.get("/api/agents", (_req, res) => {
@@ -7939,7 +7893,7 @@ app.get("/api/agent-schedules", (_req, res) => {
   res.json(apiOk(payload));
 });
 
-app.post("/api/agent-schedules", (req, res) => {
+app.post("/api/agent-schedules", async (req, res) => {
   const parsed = createAgentScheduleSchema.safeParse(req.body || {});
   if (!parsed.success) {
     res.status(400).json(apiErr(parsed.error.issues[0]?.message || "Invalid schedule payload"));
@@ -7954,7 +7908,8 @@ app.post("/api/agent-schedules", (req, res) => {
 
   let selectedSkills: SelectedSkillRef[] = [];
   try {
-    selectedSkills = resolveSelectedSkills(workspace, parsed.data.skills).map((skill) => ({
+    if (parsed.data.runner !== "cursor") await extensionService.get(parsed.data.runner, workspace);
+    selectedSkills = resolveSelectedSkills(workspace, parsed.data.skills, parsed.data.runner).map((skill) => ({
       id: skill.item.id,
       path: skill.item.path,
     }));
@@ -8282,7 +8237,7 @@ app.post("/api/session-images", (req, res) => {
 
 app.post("/api/messages/send", handleSendMessage);
 
-function handleSendMessage(req: express.Request, res: express.Response): void {
+async function handleSendMessage(req: express.Request, res: express.Response): Promise<void> {
   const parsed = sendMessageSchema.safeParse(req.body || {});
   if (!parsed.success) {
     res.status(400).json(apiErr(parsed.error.issues[0]?.message || "Invalid message payload"));
@@ -8317,7 +8272,8 @@ function handleSendMessage(req: express.Request, res: express.Response): void {
   let selectedSkills: SelectedSkillRef[] = [];
   let selectedAgents: SelectedAgentRef[] = [];
   try {
-    selectedSkills = resolveSelectedSkills(workspace, parsed.data.skills).map((skill) => ({
+    if (parsed.data.runner !== "cursor") await extensionService.get(parsed.data.runner, workspace);
+    selectedSkills = resolveSelectedSkills(workspace, parsed.data.skills, parsed.data.runner).map((skill) => ({
       id: skill.item.id,
       path: skill.item.path,
     }));
@@ -8529,7 +8485,7 @@ app.post("/api/messages/:messageId/retry", (req, res) => {
   res.json(apiOk({ messageId: retried.messageId, sessionId: retried.sessionId, queued: true }));
 });
 
-app.post("/api/runs/start", (req, res) => {
+app.post("/api/runs/start", async (req, res) => {
   const parsed = startRunSchema.safeParse(req.body || {});
   if (!parsed.success) {
     res.status(400).json(apiErr(parsed.error.issues[0]?.message || "Invalid run payload"));
@@ -8543,6 +8499,7 @@ app.post("/api/runs/start", (req, res) => {
   }
 
   try {
+    if (parsed.data.runner !== "cursor") await extensionService.get(parsed.data.runner, workspace);
     const run = runManager.startRun({
       projectId: parsed.data.projectId,
       runner: parsed.data.runner,

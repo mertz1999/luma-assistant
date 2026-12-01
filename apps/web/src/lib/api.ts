@@ -183,8 +183,8 @@ export function getSystemStatus(): Promise<CodexSystemStatusResponse> {
   return request("/api/system/status");
 }
 
-export function getSkills(workspace?: string): Promise<SkillListResponse> {
-  const suffix = workspace ? `?${new URLSearchParams({ workspace }).toString()}` : "";
+export function getSkills(workspace?: string, runner = "codex", refresh = false): Promise<SkillListResponse & { errors?: string[]; workspace?: string }> {
+  const suffix = `?${new URLSearchParams({ ...(workspace ? { workspace } : {}), runner, refresh: refresh ? "1" : "0" }).toString()}`;
   return request(`/api/skills${suffix}`);
 }
 

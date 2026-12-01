@@ -30,6 +30,7 @@ export type DesktopRemoteState = {
 
 export type DesktopBridge = {
   isLocal: boolean;
+  openLocalFile(target: string): Promise<boolean>;
   getState(): Promise<DesktopState>;
   setKeepScreenOn(enabled: boolean): Promise<boolean>;
   setDefaultSandbox(mode: SandboxMode): Promise<void>;

@@ -48,6 +48,13 @@ export const skillListItemSchema = z.object({
   path: z.string().min(1),
   source: z.string().min(1),
   scope: z.string().min(1),
+  runner: z.enum(["codex", "claude", "cursor"]).optional(),
+  kind: z.enum(["skill", "command", "app"]).optional(),
+  enabled: z.boolean().optional(),
+  callable: z.boolean().optional(),
+  command: z.string().optional(),
+  pluginId: z.string().nullable().optional(),
+  connectionUrl: z.string().optional(),
 });
 export type SkillListItem = z.infer<typeof skillListItemSchema>;
 
@@ -59,6 +66,17 @@ export type SelectedSkillRef = z.infer<typeof selectedSkillRefSchema>;
 
 export type SkillListResponse = {
   skills: SkillListItem[];
+};
+
+export type ExtensionPlugin = {
+  id: string; name: string; description: string; version?: string; installed: boolean;
+  enabled: boolean; scope: string; marketplace?: string;
+};
+export type ExtensionCatalog = {
+  runner: RunRunner; host: "desktop" | "cloud"; profile: string; workspace: string;
+  skills: SkillListItem[]; apps: SkillListItem[]; plugins: ExtensionPlugin[];
+  updatedAt: number; errors: string[];
+  extraSkillRoots?: string[];
 };
 
 export const agentListItemSchema = z.object({

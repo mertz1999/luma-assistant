@@ -24,6 +24,26 @@ before(async () => {
 });
 after(() => { process.env = saved; fs.rmSync(temporary, { recursive: true, force: true }); });
 
+test('native installed marketplace resources are readable without exposing unrelated files', { skip: process.platform !== 'darwin' }, () => {
+  const marketplace = path.join(temporary, 'native-marketplace');
+  fs.mkdirSync(marketplace);
+  const asset = path.join(marketplace, 'resource.txt'); fs.writeFileSync(asset, 'installed-resource');
+  const executable = path.join(temporary, 'runner', 'codex');
+  fs.writeFileSync(executable, `#!/bin/sh\nif [ "$1" = "plugin" ]; then\n  echo '${JSON.stringify({ marketplaces: [{ root: marketplace }] })}'\nelse\n  /bin/cat "$1"\nfi\n`, { mode: 0o700 });
+  const read = file => {
+    const command = policy.desktopCommand(executable, [file], workspace, 'read-only', 'codex');
+    return spawnSync(command.executable, command.args, { cwd: workspace, env: policy.desktopRunnerEnvironment('codex'), encoding: 'utf8' });
+  };
+  assert.equal(read(asset).stdout, 'installed-resource');
+  assert.notEqual(read(path.join(outside, 'secret.txt')).status, 0);
+});
+
+test('constructing a sandbox for an ordinary command never executes it for native discovery', () => {
+  const before = fs.readdirSync(workspace).sort();
+  policy.desktopCommand('/usr/bin/touch', [path.join(workspace, 'intended-file')], workspace, 'read-only', 'codex');
+  assert.deepEqual(fs.readdirSync(workspace).sort(), before);
+});
+
 test('workspace allowlist rejects outside folders and symlink escapes, including unwritten files', () => {
   assert.equal(policy.assertDesktopWorkspace(workspace), workspace);
   assert.throws(() => policy.assertDesktopWorkspace(outside));
