@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { readEventTail, boundedEvents, writeBoundedStream } from "./memory-bounds.js";
 import { ProjectStore, ProjectError } from "./project-store.js";
 import { createProjectRouter, projectApiError } from "./project-api.js";
 import { MemoryRuntime } from "./memory-runtime.js";
@@ -3004,7 +3005,7 @@ class RunManager extends EventEmitter {
 
     const event: RunEventEntry = { id: `evt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, at: Date.now(), ...partial };
     const events = [...run.events, event];
-    const capped = events.length > RUN_EVENTS_MEMORY_CAP ? events.slice(events.length - RUN_EVENTS_MEMORY_CAP) : events;
+    const capped = boundedEvents(events, RUN_EVENTS_MEMORY_CAP);
     this.updateRun(runId, { events: capped });
     appendRunEventToDisk(runId, event);
   }
@@ -4341,17 +4342,7 @@ function runEventsPath(runId: string): string {
 function readRunEventsFromDisk(runId: string): RunEventEntry[] {
   const filePath = runEventsPath(runId);
   if (!fs.existsSync(filePath)) return [];
-  const lines = fs.readFileSync(filePath, "utf8").split(/\r?\n/);
-  const events: RunEventEntry[] = [];
-  for (const line of lines) {
-    if (!line.trim()) continue;
-    const parsed = safeJsonParse<RunEventEntry | null>(line, null);
-    if (!parsed || typeof parsed.id !== "string" || typeof parsed.at !== "number") continue;
-    if (parsed.source !== "stdout" && parsed.source !== "stderr" && parsed.source !== "system") continue;
-    if (typeof parsed.text !== "string") continue;
-    events.push({ id: parsed.id, at: parsed.at, source: parsed.source, text: parsed.text });
-  }
-  return events.length > 1500 ? events.slice(events.length - 1500) : events;
+  return readEventTail(filePath);
 }
 
 /** Attach disk events for one-shot reads without permanently caching them on the run record. */
@@ -6109,8 +6100,7 @@ class MessageStore {
 
   acceptOutgoingMessage(sessionId: string, input: SendMessageInput): ChatMessage {
     const existing = this.sessions.get(sessionId);
-    if (existing) this.ensureMessagesLoaded(existing);
-    const hasInAppMessages = existing?.messages.some((message) => !message.id.startsWith("history_")) ?? false;
+    const hasInAppMessages = existing ? this.messageDb.hasLocalMessages(sessionId) : false;
     const shouldHydrateFromCodex = !existing
       || (existing.item.historyOnly && !hasInAppMessages && !existing.item.latestRunId);
 
@@ -6130,7 +6120,6 @@ class MessageStore {
       sourceTag: "in-app",
       sourceRaw: "in-app",
     });
-    this.ensureMessagesLoaded(state);
 
     const createdAt = Date.now();
     const message: ChatMessage = {
@@ -6143,7 +6132,7 @@ class MessageStore {
       title: "You",
       text: input.text,
       createdAt,
-      sequence: state.nextSequence,
+      sequence: this.messageDb.nextSequence(sessionId),
       deliveryStatus: "sent",
       attachments: normalizeAttachmentRefs(input.attachments),
     };
@@ -6234,14 +6223,14 @@ class MessageStore {
       sourceTag: "in-app",
       sourceRaw: "in-app",
     });
-    this.ensureMessagesLoaded(state);
+    const existing = this.messageDb.getMessage(sessionId, message.id);
 
     this.markSessionInApp(state);
     const next: ChatMessage = {
       ...message,
       sessionId,
       attachments: normalizeAttachmentRefs(message.attachments),
-      sequence: typeof message.sequence === "number" ? message.sequence : state.nextSequence,
+      sequence: existing?.sequence ?? message.sequence ?? this.messageDb.nextSequence(sessionId),
     };
 
     this.writeMessage(next);
@@ -6295,9 +6284,12 @@ class MessageStore {
     this.hotSessionOrder = this.hotSessionOrder.filter((id) => id !== previousSessionId);
     this.sessions.set(nextSessionId, nextState);
     this.touchHotSession(nextSessionId);
-    this.enqueueWrite(async () => {
-      this.messageDb.renameSession(previousSessionId, nextSessionId, deduped);
-    });
+    // Finish the rename before lifecycle callbacks can append another message.
+    this.messageDb.renameSession(previousSessionId, nextSessionId, deduped);
+    nextState.messages = [];
+    nextState.messageIds.clear();
+    nextState.messagesHydrated = false;
+    this.hotSessionOrder = this.hotSessionOrder.filter(id => id !== nextSessionId);
     this.scheduleSnapshot();
     this.emitSessionUpsert(nextState.item, previousSessionId);
   }
@@ -6541,22 +6533,17 @@ class MessageStore {
       sourceTag: "in-app",
       sourceRaw: "in-app",
     });
-    this.ensureMessagesLoaded(state);
     this.markSessionInApp(state);
-    const existingIndex = state.messageIds.get(message.id);
-    if (existingIndex === undefined) {
-      state.messageIds.set(message.id, state.messages.length);
-      state.messages.push(message);
-      state.nextSequence = Math.max(state.nextSequence, message.sequence + 1);
-    } else {
-      state.messages[existingIndex] = message;
-      state.nextSequence = Math.max(state.nextSequence, message.sequence + 1);
-    }
-
-    state.messages.sort((a, b) => a.sequence - b.sequence || a.createdAt - b.createdAt);
-    state.messageIds = new Map(state.messages.map((row, index) => [row.id, index]));
+    const inserted = !this.messageDb.hasMessage(message.sessionId, message.id);
+    // SQLite owns message bodies. Never hydrate a whole conversation for a single
+    // streaming update; invalidate any legacy read cache after persisting below.
+    state.nextSequence = Math.max(state.nextSequence, message.sequence + 1);
+    state.messages = [];
+    state.messageIds.clear();
+    state.messagesHydrated = false;
+    this.hotSessionOrder = this.hotSessionOrder.filter(id => id !== message.sessionId);
     state.item.updatedAt = Math.max(state.item.updatedAt, message.createdAt);
-    state.item.messageCount = state.messages.length;
+    if (inserted) state.item.messageCount += 1;
     state.item.lastMessagePreview = previewText(message.text);
     if (!state.item.title.trim() && message.role === "user") {
       state.item.title = normalizeRunListName(message.text, "Session");
@@ -6583,10 +6570,9 @@ class MessageStore {
   ): ChatMessage | null {
     const state = this.sessions.get(sessionId);
     if (!state) return null;
-    this.ensureMessagesLoaded(state);
-    const index = state.messageIds.get(messageId);
-    if (index === undefined) return null;
-    const next = transform(state.messages[index]);
+    const current = this.messageDb.getMessage(sessionId, messageId);
+    if (!current) return null;
+    const next = transform(current);
     this.writeMessage(next);
     return next;
   }
@@ -6868,6 +6854,8 @@ class OutboxProcessor {
         continue;
       }
 
+      // Capacity is backpressure, not a failed message delivery attempt.
+      if (!this.runManager.hasCapacity()) break;
       item.status = "processing";
       item.updatedAt = Date.now();
       this.persistSoon();
@@ -6925,7 +6913,7 @@ class OutboxProcessor {
     // A run's completion wakes blocked sessions. Only schedule a timer for
     // messages that can actually start, so busy sessions do not spin at 0ms.
     const nextPending = this.runnableQueueHeads().reduce((earliest, item) => Math.min(earliest, item.nextAttemptAt ?? 0), Infinity);
-    if (Number.isFinite(nextPending)) this.scheduleProcessing(Math.max(0, nextPending - Date.now()));
+    if (this.runManager.hasCapacity() && Number.isFinite(nextPending)) this.scheduleProcessing(Math.max(0, nextPending - Date.now()));
   }
 }
 
@@ -7302,7 +7290,13 @@ app.post("/api/auth/logout", (_req, res) => {
   }
   res.setHeader("Cache-Control", "no-store").json(apiOk({ signedOut: true }));
 });
-app.get("/api/health", (_req, res) => res.json(apiOk({ ready: true, desktop: desktopMode })));
+app.get("/api/health", (_req, res) => res.json(apiOk({
+  ready: true,
+  desktop: desktopMode,
+  uptimeSeconds: Math.floor(process.uptime()),
+  memory: process.memoryUsage(),
+  maxConcurrentRuns: MAX_CONCURRENT_RUNS,
+})));
 if (desktopMode) {
   app.use((req, res, next) => {
     const requested = req.body?.workspace || req.query.workspace;
@@ -7331,7 +7325,7 @@ function broadcastSse(event: SseEvent): void {
       sseClients.delete(client);
       client.end();
     } else {
-      client.write(data);
+      if (!writeBoundedStream(client, data)) sseClients.delete(client);
     }
   }
 }

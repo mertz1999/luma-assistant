@@ -148,6 +148,14 @@ export class MessageDatabase {
     return Number(row.count) > 0;
   }
 
+  hasMessage(sessionId: string, messageId: string): boolean {
+    return Boolean(this.db.prepare("SELECT 1 FROM messages WHERE session_id = ? AND id = ?").get(sessionId, messageId));
+  }
+
+  hasLocalMessages(sessionId: string): boolean {
+    return Boolean(this.db.prepare("SELECT 1 FROM messages WHERE session_id = ? AND substr(id, 1, 8) <> 'history_' LIMIT 1").get(sessionId));
+  }
+
   countMessages(sessionId: string): number {
     const row = this.countSessionStmt.get(sessionId) as { count: number };
     return Number(row.count) || 0;
@@ -218,7 +226,7 @@ export class MessageDatabase {
       FROM messages
       WHERE session_id = ?
       ORDER BY sequence ASC, created_at ASC, id ASC
-    `).all(sessionId) as Array<{ payload: string }>;
+    `).iterate(sessionId) as IterableIterator<{ payload: string }>;
 
     const messages: ChatMessage[] = [];
     for (const row of rows) {

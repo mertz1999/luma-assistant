@@ -159,6 +159,10 @@ Important variables:
 - `IMAGE_MCP_MAX_BYTES`: max image size accepted by the image MCP and server-side image renderer. Defaults to 3 MB.
 - `IMAGE_MCP_MAX_HEIGHT`: max image height accepted by the image MCP and server-side image renderer. Defaults to 1200 px.
 - `MAX_CONCURRENT_RUNS`: server-side cap for active assistant runs.
+- For a shared cloud node, set `MAX_CONCURRENT_RUNS=2`, `MESSAGE_STORE_HOT_SESSIONS=8`, and `RUN_EVENTS_MEMORY_CAP=100` as a conservative starting point. Extra messages stay queued until a runner slot opens.
+- PM2 supervises the backend directly with a 1024 MB V8 heap budget and a 1536 MB RSS restart safeguard. Override these with `SERVER_HEAP_MB` and `SERVER_MAX_MEMORY` only when the pod and node have sufficient headroom for the backend **and** runner processes. The RSS restart is a last-resort recovery and can interrupt active runs.
+- Conversation writes use single SQLite rows instead of retaining full chats in RAM. Run detail reads scan at most the latest 8 MiB / 1500 events; full raw logs remain on disk. Active run buffers are bounded to 4 MiB per run, and stalled SSE clients reconnect instead of accumulating unlimited output.
+- `/api/health` (authenticated when password auth is enabled) reports backend uptime and Node memory counters. Use these alongside Kubernetes pod/node memory metrics; a pod's limit must fit on its node after other workloads and system overhead.
 - `MESSAGE_STORE_HOT_SESSIONS`: max chat sessions that keep full message bodies in RAM (default `48`). Others stay index-only until opened.
 - `RUN_EVENTS_MEMORY_CAP`: max stdout/stderr events kept in RAM per *active* run (default `400`). Full history remains on disk under `data/runs/`.
 - `RUN_RETENTION_DAYS`: auto-archive finished runs older than this many days on startup (default `45`; set `0` to disable).

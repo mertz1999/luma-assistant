@@ -14,8 +14,13 @@ const apps = [
   {
     name: 'luma-assistant-server',
     cwd: root,
-    script: 'npm',
-    args: 'run start -w @luma/server',
+    // Supervise the actual backend, not an npm wrapper, so RSS limits apply.
+    script: path.join(root, 'apps/server/dist/index.js'),
+    interpreter: 'node',
+    node_args: `--max-old-space-size=${process.env.SERVER_HEAP_MB || 1024}`,
+    max_memory_restart: process.env.SERVER_MAX_MEMORY || '1536M',
+    kill_timeout: 15000,
+    exp_backoff_restart_delay: 1000,
     env: {
       ...process.env,
       NODE_ENV: 'production',
