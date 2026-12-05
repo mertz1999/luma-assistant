@@ -89,6 +89,13 @@ import {
 const rootDir = path.resolve(process.env.LUMA_ROOT_DIR || process.env.INIT_CWD || process.cwd());
 if (!desktopMode) dotenv.config({ path: path.resolve(rootDir, ".env") });
 const dataDir = path.resolve(process.env.LUMA_DATA_DIR || path.join(rootDir, "data"));
+// Safety net: never let this app's Claude fall back to the personal ~/.claude profile.
+// If no isolated profile was configured (via .env or the desktop launcher), default to
+// the app's own data/claude-home. Otherwise runnerProfile()/extensionService.profile and
+// the spawned CLI env all fall back to ~/.claude, where concurrent Luma runs rotate the
+// user's interactive-CLI OAuth token and log them out. An explicit CLAUDE_CONFIG_DIR wins.
+if (!process.env.CLAUDE_CONFIG_DIR) process.env.CLAUDE_CONFIG_DIR = path.join(dataDir, "claude-home");
+try { fs.mkdirSync(process.env.CLAUDE_CONFIG_DIR, { recursive: true }); } catch { /* best effort; downstream handles a missing profile */ }
 const require = createRequire(import.meta.url);
 const projectStore = new ProjectStore(path.join(dataDir, "projects.sqlite"));
 const memoryRuntime = new MemoryRuntime(projectStore);
@@ -8000,6 +8007,52 @@ app.get("/api/system/status", (_req, res) => {
     tokenStatus: resolveTokenStatus(account),
   };
   res.json(apiOk(payload));
+});
+
+function claudeAuthStatus(): { loggedIn: boolean; configDirectory: string } {
+  const env = buildClaudeEnvironment("read-only");
+  const configDirectory = env.CLAUDE_CONFIG_DIR || process.env.CLAUDE_CONFIG_DIR || path.join(dataDir, "claude-home");
+  try {
+    const result = spawnSync(CLAUDE_CODE_EXECUTABLE || "claude", ["auth", "status"], { env, encoding: "utf8", timeout: 10_000 });
+    const out = (result.stdout || "").trim();
+    try {
+      const parsed = JSON.parse(out) as { loggedIn?: unknown; configDirectory?: unknown };
+      if (typeof parsed.loggedIn === "boolean") {
+        return { loggedIn: parsed.loggedIn, configDirectory: typeof parsed.configDirectory === "string" ? parsed.configDirectory : configDirectory };
+      }
+    } catch { /* non-JSON output; fall through to a text match */ }
+    const combined = `${result.stdout || ""}\n${result.stderr || ""}`;
+    return { loggedIn: /"loggedIn"\s*:\s*true/i.test(combined) || /\blogged in\b/i.test(combined), configDirectory };
+  } catch {
+    return { loggedIn: false, configDirectory };
+  }
+}
+
+function claudeLoginCommand(): string {
+  const env = buildClaudeEnvironment("read-only");
+  const dir = env.CLAUDE_CONFIG_DIR || process.env.CLAUDE_CONFIG_DIR || path.join(dataDir, "claude-home");
+  const exe = CLAUDE_CODE_EXECUTABLE || "claude";
+  // Long-lived (non-rotating) token so the app's profile stops logging out.
+  return `CLAUDE_CONFIG_DIR='${dir}' '${exe}' setup-token`;
+}
+
+app.get("/api/system/claude-auth-status", (_req, res) => {
+  res.json(apiOk({ at: Date.now(), ...claudeAuthStatus() }));
+});
+
+app.post("/api/system/claude-login", (_req, res) => {
+  const command = claudeLoginCommand();
+  // On the desktop app (server runs on the user's Mac) open Terminal and run the login
+  // for them; otherwise return the command so they can run it in their own terminal.
+  if (desktopMode && process.platform === "darwin") {
+    try {
+      const script = `tell application "Terminal"\nactivate\ndo script "${command.replace(/\\/g, "\\\\").replace(/"/g, "\\\"")}"\nend tell`;
+      spawnSync("/usr/bin/osascript", ["-e", script], { timeout: 5_000 });
+      res.json(apiOk({ opened: true, command }));
+      return;
+    } catch { /* fall back to returning the command for manual use */ }
+  }
+  res.json(apiOk({ opened: false, command }));
 });
 
 app.post("/api/workspaces/active", (req, res) => {

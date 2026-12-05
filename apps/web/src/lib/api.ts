@@ -183,6 +183,25 @@ export function getSystemStatus(): Promise<CodexSystemStatusResponse> {
   return request("/api/system/status");
 }
 
+export interface ClaudeAuthStatus {
+  at: number;
+  loggedIn: boolean;
+  configDirectory: string;
+}
+
+export interface ClaudeLoginResult {
+  opened: boolean;
+  command: string;
+}
+
+export function getClaudeAuthStatus(): Promise<ClaudeAuthStatus> {
+  return request("/api/system/claude-auth-status");
+}
+
+export function startClaudeLogin(): Promise<ClaudeLoginResult> {
+  return request("/api/system/claude-login", { method: "POST" });
+}
+
 export function getSkills(workspace?: string, runner = "codex", refresh = false): Promise<SkillListResponse & { errors?: string[]; workspace?: string }> {
   const suffix = `?${new URLSearchParams({ ...(workspace ? { workspace } : {}), runner, refresh: refresh ? "1" : "0" }).toString()}`;
   return request(`/api/skills${suffix}`);

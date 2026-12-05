@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent 
 import * as Dialog from "@radix-ui/react-dialog";
 import { useQuery } from "@tanstack/react-query";
 import { VoiceSettings } from "@/components/VoiceSettings";
+import { ClaudeLoginGate } from "@/components/ClaudeLoginGate";
 import { RemoteMacs, RemoteSidebar, RemoteConversation, RemoteConversationHeader, useRemoteWorkspace } from "@/components/RemoteMacs";
 import { chatComposerClass, chatEntriesClass, chatHeaderClass, chatMessageAlignment, chatMessageClass, chatTimelineClass, MarkdownMessage, ThinkingDots } from "@/components/ChatPresentation";
 import { SessionRows } from "@/components/SessionRows";
@@ -5069,6 +5070,7 @@ export function App(): JSX.Element {
       <ProjectMemoryDialog />
       {!isDesktopLocal ? <RemoteMacs open={remoteMacsOpen} setOpen={setRemoteMacsOpen} workspace={remoteWorkspace} /> : null}
       <VoiceSettings open={voiceSettingsOpen} setOpen={setVoiceSettingsOpen} settings={speechSettings.data} loading={speechSettings.isLoading} />
+      <ClaudeLoginGate />
       <Dialog.Root open={newSessionDialogOpen} onOpenChange={setNewSessionDialogOpen}>
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-40 bg-black/55" />
