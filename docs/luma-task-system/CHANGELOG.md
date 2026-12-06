@@ -1,5 +1,40 @@
 # Luma Task System — Changelog
 
+## Phases 10–12 — Technical logs, decisions, backlog, deployments & approvals ✅
+
+**Completed functionality** (schema v6; `KnowledgeStore` sharing projects.sqlite)
+- **Backlog** (`backlog_items`): user + AI add, update (optimistic revision), convert to a real
+  task (marks the item converted + links the task), dismiss; priority + note + repository.
+- **Technical logs** (`technical_logs`, append-only): resource, category (code/server/pods/k8s/
+  docker/db/api/networking/dns/cicd/deps/infra/security/deployment/other), previous→new state,
+  reason, result, verification evidence, rollback — with actor + session + run. Text/category search.
+- **Architecture decisions** (`architecture_decisions`, numbered, revisioned via
+  `decision_revisions`): context/decision/reason/alternatives/consequences/related tasks/status;
+  update bumps revision and snapshots; full-text search.
+- **Deployments** (`deployments`, append-only): environment, commit, version, status, result,
+  health checks, rollback info, url, with provenance.
+- **Approvals** (`approvals`): AI requests (`request_approval`) bound to task + revision +
+  proposed action; **only a human may decide** (approve/reject/request-changes); double-decision
+  rejected. This is the Review Center's data spine.
+- **MCP:** the tools deferred in Phase 6 are now live in `luma-tasks` — `backlog_list/add/update`,
+  `technical_log_add/search`, `decision_add/search`, `deployment_record/history`,
+  `request_approval`, `execution_get_current/history`. Reads in the read-only subset; writes
+  attributed to the session; logs/deployments/approvals auto-scoped to the run's assigned task.
+- **REST:** `/api/projects/:id/{backlog,technical-logs,decisions,deployments,approvals}` incl.
+  backlog convert and human approval decide; `knowledge.updated` SSE.
+
+**Files** — `packages/shared/src/knowledge.ts` (new), `src/index.ts` export + SSE kind;
+`apps/server/src/project-store.ts` (schema v6); `apps/server/src/knowledge-store.ts`,
+`knowledge-api.ts` (new); `apps/server/src/task-runtime.ts` (merged knowledge/execution tools);
+`apps/server/src/index.ts` (construct, SSE, router, `taskRuntime.executions`);
+`apps/server/tests/knowledge.test.ts` (new); `task-mcp.test.ts` (MCP knowledge coverage).
+
+**Test results** — `knowledge.test.ts` 5/5, `task-mcp.test.ts` 4/4 (now incl. knowledge-over-MCP),
+full server suite **69/69**; typecheck + build clean.
+
+**Known issues / remaining** — Auto-captured command evidence (beyond AI summaries), Review
+Center UI, project deployment config + CI/CD integration are Phase 13/16 follow-ups.
+
 ## Phase 4 — Autonomous task orchestrator ✅ (+ Phase 5 execution/lock primitives)
 
 **Completed functionality**

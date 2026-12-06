@@ -5,12 +5,14 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { ProjectStore } from "../src/project-store.js";
 import { TaskStore } from "../src/task-store.js";
+import { KnowledgeStore } from "../src/knowledge-store.js";
 import { TaskRuntime } from "../src/task-runtime.js";
 
 async function harness() {
   const projects = new ProjectStore(":memory:");
   const tasks = new TaskStore(projects.db);
-  const runtime = new TaskRuntime(projects, tasks);
+  const knowledge = new KnowledgeStore(projects.db);
+  const runtime = new TaskRuntime(projects, tasks, knowledge);
   const project = projects.createProject({ name: "P", instructions: "Use workspaces.", architecture: "monorepo", allowAgentMemory: true });
   const other = projects.createProject({ name: "Other", instructions: "", allowAgentMemory: true });
   const session = projects.ensureSession("sess", project.id);
@@ -27,7 +29,7 @@ async function harness() {
     await client.connect(new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers: { Authorization: `Bearer ${token}` } } }));
     return client;
   };
-  return { projects, tasks, runtime, project, other, session, task, foreignTask, connect,
+  return { projects, tasks, knowledge, runtime, project, other, session, task, foreignTask, connect,
     close: async () => { server.closeAllConnections(); await new Promise<void>(r => server.close(() => r())); projects.close(); } };
 }
 
@@ -70,6 +72,24 @@ test("the MCP rejects model-supplied scope, cross-task action, and foreign proje
     assert.equal((crossSame.structuredContent as any).task.id, sibling.id, "reads across the project are allowed");
     const mutateOther = await client.callTool({ name: "task_update_status", arguments: { taskId: sibling.id, status: "READY" } });
     assert.equal(mutateOther.isError, true, "but mutating a non-assigned task is refused");
+  } finally { await client.close(); await h.close(); }
+});
+
+test("knowledge tools (backlog, technical log, approval) work over MCP and attribute the session", async () => {
+  const h = await harness();
+  const token = h.runtime.issue({ runId: "run-k", sessionId: h.session.id, projectId: h.project.id, writable: true, taskId: h.task.id });
+  const client = await h.connect(token);
+  try {
+    const names = (await client.listTools()).tools.map(t => t.name);
+    assert.ok(["backlog_add", "technical_log_add", "decision_add", "deployment_record", "request_approval", "execution_get_current"].every(n => names.includes(n)));
+    const backlog = await client.callTool({ name: "backlog_add", arguments: { title: "Follow-up: add tests", priority: "P3" } });
+    assert.equal((backlog.structuredContent as any).item.authorKind, "session");
+    await client.callTool({ name: "technical_log_add", arguments: { resource: "db", category: "database", reason: "add index", newState: "idx" } });
+    assert.equal(h.knowledge.searchTechnicalLogs(h.project.id)[0].taskId, h.task.id, "log auto-scoped to the assigned task");
+    const approval = await client.callTool({ name: "request_approval", arguments: { kind: "deployment", summary: "ship" } });
+    const appId = (approval.structuredContent as any).approval.id;
+    assert.equal(h.knowledge.getApproval(h.project.id, appId).requestedByKind, "session");
+    assert.equal(h.knowledge.getApproval(h.project.id, appId).taskId, h.task.id, "approval scoped to assignment");
   } finally { await client.close(); await h.close(); }
 });
 

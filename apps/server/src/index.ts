@@ -8,6 +8,8 @@ import { TaskRuntime } from "./task-runtime.js";
 import { codexTasksArgs, claudeTasksConfig, ensureCursorTasksConfig } from "./runner-tasks.js";
 import { OrchestratorStore } from "./orchestrator-store.js";
 import { TaskOrchestrator } from "./orchestrator.js";
+import { KnowledgeStore } from "./knowledge-store.js";
+import { createKnowledgeRouter } from "./knowledge-api.js";
 import { MemoryRuntime } from "./memory-runtime.js";
 import { codexMemoryArgs, claudeMemoryConfig, ensureCursorMemoryConfig, scopedRunnerEnvironment } from "./runner-memory.js";
 import { desktopMode, desktopWorkspaces, assertDesktopWorkspace, assertDesktopFile, desktopCommand, desktopDefaultSandbox, desktopProbeCommand, desktopRunnerEnvironment, inside } from "./desktop-policy.js";
@@ -106,8 +108,9 @@ try { fs.mkdirSync(process.env.CLAUDE_CONFIG_DIR, { recursive: true }); } catch 
 const require = createRequire(import.meta.url);
 const projectStore = new ProjectStore(path.join(dataDir, "projects.sqlite"));
 const taskStore = new TaskStore(projectStore.db);
+const knowledgeStore = new KnowledgeStore(projectStore.db);
 const memoryRuntime = new MemoryRuntime(projectStore);
-const taskRuntime = new TaskRuntime(projectStore, taskStore);
+const taskRuntime = new TaskRuntime(projectStore, taskStore, knowledgeStore);
 const RUNNER_MCP_DIR = path.join(dataDir, "private-mcp");
 
 const APP_STATE_PATH = path.resolve(dataDir, "ui-state.json");
@@ -7339,6 +7342,7 @@ runManager.loadPersisted(persisted.runs, persisted.approvals);
 
 // --- Autonomous task orchestrator (Phase 4) -------------------------------------------------
 const orchestratorStore = new OrchestratorStore(projectStore.db);
+taskRuntime.executions = orchestratorStore;
 const DEFAULT_RUNNER_MODEL: Record<string, string> = { claude: DEFAULT_CLAUDE_MODEL, codex: DEFAULT_CODEX_MODEL, cursor: DEFAULT_CURSOR_MODEL };
 const taskOrchestrator = new TaskOrchestrator({
   projects: projectStore, tasks: taskStore, store: orchestratorStore,
@@ -7373,6 +7377,7 @@ taskOrchestrator.recover();
 const sseClients = new Set<express.Response>();
 projectStore.onChange = change => broadcastSse({ kind: change.kind, at: Date.now(), payload: { ...change } });
 taskStore.onChange = change => broadcastSse({ kind: change.kind, at: Date.now(), payload: { ...change } });
+knowledgeStore.onChange = change => broadcastSse({ kind: change.kind, at: Date.now(), payload: { ...change } });
 function broadcastSse(event: SseEvent): void {
   if (event.kind === "session.upsert" && event.payload?.session) {
     const session = event.payload.session as unknown as SessionListItem;
@@ -7655,6 +7660,7 @@ app.use("/api", createProjectRouter(projectStore, {
   },
 }));
 app.use("/api", createTaskRouter(taskStore));
+app.use("/api", createKnowledgeRouter(knowledgeStore, taskStore));
 {
   const orch = (fn: (req: express.Request) => unknown) => (req: express.Request, res: express.Response) => {
     try { res.json({ ok: true, data: fn(req) }); } catch (error) { projectApiError(error, res); }

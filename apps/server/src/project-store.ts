@@ -12,7 +12,7 @@ export class ProjectError extends Error {
   constructor(message: string, public status = 400) { super(message); }
 }
 // Current schema version of data/projects.sqlite. Bump when adding a migration below.
-const PROJECT_DB_VERSION = 5;
+const PROJECT_DB_VERSION = 6;
 type Binding = { id: string; projectId: string | null };
 type Change = { kind: "project.updated" | "memory.updated" | "repository.updated"; projectId?: string; memoryId?: string; repositoryId?: string; sessionId?: string };
 const user: MemoryActor = { kind: "user" };
@@ -123,6 +123,43 @@ export class ProjectStore {
         CREATE TABLE IF NOT EXISTS task_system_config (
           key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS backlog_items (
+          id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES assistant_projects(id), title TEXT NOT NULL, note TEXT NOT NULL,
+          priority TEXT NOT NULL, repository_id TEXT REFERENCES project_repositories(id), status TEXT NOT NULL, converted_task_id TEXT,
+          author_kind TEXT NOT NULL, revision INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_backlog_project ON backlog_items(project_id, status);
+        CREATE TABLE IF NOT EXISTS technical_logs (
+          id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES assistant_projects(id), task_id TEXT, repository_id TEXT,
+          environment TEXT NOT NULL, resource TEXT NOT NULL, category TEXT NOT NULL, previous_state TEXT NOT NULL, new_state TEXT NOT NULL,
+          reason TEXT NOT NULL, result TEXT NOT NULL, verification TEXT NOT NULL, rollback TEXT NOT NULL,
+          author_kind TEXT NOT NULL, session_id TEXT, run_id TEXT, created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_technical_logs_project ON technical_logs(project_id, created_at);
+        CREATE TABLE IF NOT EXISTS architecture_decisions (
+          id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES assistant_projects(id), seq INTEGER NOT NULL, title TEXT NOT NULL,
+          context TEXT NOT NULL, decision TEXT NOT NULL, reason TEXT NOT NULL, alternatives TEXT NOT NULL, consequences TEXT NOT NULL,
+          related_task_ids TEXT NOT NULL, status TEXT NOT NULL, author_kind TEXT NOT NULL, revision INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_decisions_project ON architecture_decisions(project_id, created_at);
+        CREATE TABLE IF NOT EXISTS decision_revisions (
+          id TEXT PRIMARY KEY, decision_id TEXT NOT NULL REFERENCES architecture_decisions(id), project_id TEXT NOT NULL,
+          revision INTEGER NOT NULL, snapshot TEXT NOT NULL, author_kind TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE(decision_id, revision)
+        );
+        CREATE TABLE IF NOT EXISTS deployments (
+          id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES assistant_projects(id), task_id TEXT, repository_id TEXT,
+          environment TEXT NOT NULL, commit_hash TEXT NOT NULL, version TEXT NOT NULL, status TEXT NOT NULL, result TEXT NOT NULL,
+          health_checks TEXT NOT NULL, rollback_info TEXT NOT NULL, url TEXT NOT NULL,
+          author_kind TEXT NOT NULL, session_id TEXT, run_id TEXT, created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_deployments_project ON deployments(project_id, created_at);
+        CREATE TABLE IF NOT EXISTS approvals (
+          id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES assistant_projects(id), task_id TEXT, execution_id TEXT,
+          kind TEXT NOT NULL, summary TEXT NOT NULL, proposed_action TEXT NOT NULL, task_revision INTEGER, status TEXT NOT NULL,
+          requested_by_kind TEXT NOT NULL, requested_session_id TEXT, requested_run_id TEXT, note TEXT NOT NULL,
+          decided_at INTEGER, revision INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_approvals_project ON approvals(project_id, status, created_at);
       `);
       // Migration 1 -> 2: project knowledge fields. Additive columns with defaults so existing rows survive.
       this.addColumn("assistant_projects", "description", "TEXT NOT NULL DEFAULT ''");

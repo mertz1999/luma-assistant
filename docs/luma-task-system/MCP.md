@@ -34,11 +34,12 @@ Status transitions and permissions are validated by the server (see Phase 3 /
 `taskStatusTransitions`): illegal transitions are rejected, and an AI session cannot cancel,
 self-approve, or self-complete a review-gated task.
 
-### Deferred to later phases (not stubbed)
-
-`spec_*`, `backlog_*`, `technical_log_*`, `decision_*`, `deployment_*` and `execution_*` ship
-with their backing tables in Phases 10–12. They are deliberately absent until then so no
-registered tool is non-functional.
+Knowledge + execution (Phases 10–12): `backlog_list` (read), `backlog_add`, `backlog_update`,
+`technical_log_search` (read), `technical_log_add`, `decision_search` (read), `decision_add`,
+`deployment_history` (read), `deployment_record`, `request_approval`, `execution_get_current`
+(read), `execution_get_history` (read). Writes are attributed to the run's session; technical
+logs, deployments and approval requests are auto-scoped to the run's assigned task. Approvals can
+only be **decided** by a human (never via the MCP).
 
 ## Automatic injection per runner
 

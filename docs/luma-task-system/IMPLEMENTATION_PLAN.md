@@ -105,8 +105,8 @@ Mapped from the current repository (branch `feature/luma-task-system`, forked of
       (list/get/get_current/get_spec/create/update_status/update_progress/add_comment/
       report_blocker/request_review/submit_result/report_tests/get_history). Read-only subset
       available in plan/ask mode. Real-transport tests cover scope, cross-task refusal, revocation.
-- [ ] Knowledge tools (spec_/backlog_/technical_log_/decision_/deployment_) and execution tools
-      land with their tables in Phases 10–12 (not stubbed, to avoid non-functional tools).
+- [x] Knowledge + execution tools now live (backlog_/technical_log_/decision_/deployment_/
+      request_approval/execution_get_*) — added with their Phase 10–12 tables.
 
 ### Phase 7 — `luma-task-management` skill  `[x]`
 - [x] `skills/luma-task-management/SKILL.md` — full lifecycle playbook; evidence-required
@@ -128,14 +128,21 @@ Mapped from the current repository (branch `feature/luma-task-system`, forked of
 - [ ] Incremental + offline + backoff + deletion sync; conflict detection/preservation.
 - [ ] Central execution coordination (no double-claim across Desktop/Cloud); sync states UI.
 
-### Phase 10 — Technical logs & decisions  `[ ]`
-- [ ] `technical_logs` (append-only) + `architecture_decisions`; auto-captured command evidence.
+### Phase 10 — Technical logs & decisions  `[~]`
+- [x] `technical_logs` (append-only; resource/category/prev→new state/reason/result/evidence/
+      rollback, with actor+session+run) + `architecture_decisions` (numbered, revisioned with
+      `decision_revisions`). Full-text search; MCP + REST; provenance on every entry.
+- [ ] Auto-captured command events (beyond AI summaries) — richer evidence capture in Phase 16.
 
-### Phase 11 — Backlog  `[ ]`
-- [ ] `backlog_items`; user + AI add; convert to task spec.
+### Phase 11 — Backlog  `[x]`
+- [x] `backlog_items`; user + AI add (via MCP `backlog_add`); update; convert to a task;
+      dismiss. Priority + optional note + repository; status open/converted/dismissed.
 
-### Phase 12 — Review & deployment  `[ ]`
-- [ ] `approvals` + Review Center; deployment config/records; approval bound to task revision.
+### Phase 12 — Review & deployment  `[~]`
+- [x] `approvals` (AI requests via `request_approval`; **human-only** decision; bound to task +
+      revision + proposed action) + `deployments` (append-only, environment/commit/version/
+      status/health/rollback). MCP + REST.
+- [ ] Review Center UI + project deployment config + CI/CD integration (Phase 13 + follow-up).
 
 ### Phase 13 — UI  `[ ]`
 - [ ] Dashboard, Tasks (table/kanban/project/priority/calendar), Backlog, Scheduler,
