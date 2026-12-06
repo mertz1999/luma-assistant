@@ -5,7 +5,7 @@ import { ProjectError } from "./project-store.js";
 
 export function scopedRunnerEnvironment(base: NodeJS.ProcessEnv, capability: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env = { ...base, ...capability };
-  for (const key of ["PASSWORD", "APP_PASSWORD", "JWT_SECRET", "LUMA_IMAGE_PASSWORD", "LUMA_MEMORY_TOKEN", "LUMA_MEMORY_URL"]) delete env[key];
+  for (const key of ["PASSWORD", "APP_PASSWORD", "JWT_SECRET", "LUMA_IMAGE_PASSWORD", "LUMA_MEMORY_TOKEN", "LUMA_MEMORY_URL", "LUMA_TASKS_TOKEN", "LUMA_TASKS_URL"]) delete env[key];
   return { ...env, ...capability };
 }
 

@@ -4,6 +4,8 @@ import { ProjectStore, ProjectError } from "./project-store.js";
 import { createProjectRouter, projectApiError } from "./project-api.js";
 import { TaskStore } from "./task-store.js";
 import { createTaskRouter } from "./task-api.js";
+import { TaskRuntime } from "./task-runtime.js";
+import { codexTasksArgs, claudeTasksConfig, ensureCursorTasksConfig } from "./runner-tasks.js";
 import { MemoryRuntime } from "./memory-runtime.js";
 import { codexMemoryArgs, claudeMemoryConfig, ensureCursorMemoryConfig, scopedRunnerEnvironment } from "./runner-memory.js";
 import { desktopMode, desktopWorkspaces, assertDesktopWorkspace, assertDesktopFile, desktopCommand, desktopDefaultSandbox, desktopProbeCommand, desktopRunnerEnvironment, inside } from "./desktop-policy.js";
@@ -86,6 +88,7 @@ import {
   type TerminalSessionSnapshot,
   type TokenUsageSummary,
   type WorkspaceOption,
+  taskReadOnlyTools,
 } from "@luma/shared";
 
 const rootDir = path.resolve(process.env.LUMA_ROOT_DIR || process.env.INIT_CWD || process.cwd());
@@ -102,6 +105,7 @@ const require = createRequire(import.meta.url);
 const projectStore = new ProjectStore(path.join(dataDir, "projects.sqlite"));
 const taskStore = new TaskStore(projectStore.db);
 const memoryRuntime = new MemoryRuntime(projectStore);
+const taskRuntime = new TaskRuntime(projectStore, taskStore);
 const RUNNER_MCP_DIR = path.join(dataDir, "private-mcp");
 
 const APP_STATE_PATH = path.resolve(dataDir, "ui-state.json");
@@ -1214,6 +1218,7 @@ function syncRepoSkills(): SkillSyncResult {
   const targets = [
     { root: path.join(os.homedir(), ".codex", "skills"), label: "codex" },
     { root: path.join(os.homedir(), ".claude", "skills"), label: "claude" },
+    { root: path.join(process.env.CURSOR_CONFIG_DIR || path.join(os.homedir(), ".cursor"), "skills"), label: "cursor" },
   ];
 
   for (const skill of discoverRepoSkillDirectories()) {
@@ -1878,8 +1883,10 @@ class RunManager extends EventEmitter {
     };
 
     if (binding.projectId) {
-      if (!memoryRuntime.url) throw new ProjectError("Project memory service is starting. Retry this message.", 503);
-      memoryRuntime.issue({ runId, sessionId: binding.id, projectId: binding.projectId, writable: !effectiveConfig.planMode && !effectiveConfig.askMode });
+      if (!memoryRuntime.url || !taskRuntime.url) throw new ProjectError("Project services are starting. Retry this message.", 503);
+      const writable = !effectiveConfig.planMode && !effectiveConfig.askMode;
+      memoryRuntime.issue({ runId, sessionId: binding.id, projectId: binding.projectId, writable });
+      taskRuntime.issue({ runId, sessionId: binding.id, projectId: binding.projectId, writable, taskId: effectiveConfig.taskId ?? null, executionId: effectiveConfig.executionId ?? null });
     }
     this.runs.set(runId, record);
     try {
@@ -1896,9 +1903,9 @@ class RunManager extends EventEmitter {
     }
 
     const args = ["app-server"];
-    if (binding.projectId) args.push(...codexMemoryArgs(memoryRuntime.url));
+    if (binding.projectId) args.push(...codexMemoryArgs(memoryRuntime.url), ...codexTasksArgs(taskRuntime.url));
     const command = desktopCommand(this.codexPath, args, effectiveConfig.workspace, effectiveConfig.sandbox);
-    const rpc = new NativeRpc({ ...command, cwd: effectiveConfig.workspace, env: scopedRunnerEnvironment(desktopRunnerEnvironment("codex", effectiveConfig.sandbox), memoryRuntime.environment(runId)) });
+    const rpc = new NativeRpc({ ...command, cwd: effectiveConfig.workspace, env: scopedRunnerEnvironment(desktopRunnerEnvironment("codex", effectiveConfig.sandbox), { ...memoryRuntime.environment(runId), ...taskRuntime.environment(runId) }) });
     const child = rpc.child;
     this.activeRuns.set(runId, { runner: "codex", process: child, stdoutBuffer: "", stopRequested: false, commands: desktopMode ? new CodexCommandLoop() : undefined });
     this.updateRun(runId, { status: "running" });
@@ -1922,6 +1929,7 @@ class RunManager extends EventEmitter {
     return record;
     } catch (error) {
       memoryRuntime.revokeRun(runId);
+      taskRuntime.revokeRun(runId);
       fs.rmSync(path.join(RUNNER_MCP_DIR, `${runId}.json`), { force: true });
       if (!this.activeRuns.has(runId)) this.runs.delete(runId);
       throw error;
@@ -1963,7 +1971,7 @@ class RunManager extends EventEmitter {
       return;
     }
 
-    if (effectiveConfig.projectId) ensureCursorMemoryConfig();
+    if (effectiveConfig.projectId) { ensureCursorMemoryConfig(); ensureCursorTasksConfig(); }
     const modelArg = resolveCursorModelArg(effectiveConfig.model, effectiveConfig.reasoningEffort, getCursorModels());
     const argsAfterAgent = [
       "-p",
@@ -2002,7 +2010,7 @@ class RunManager extends EventEmitter {
     const child = spawn(command.executable, command.args, {
       cwd: effectiveConfig.workspace,
       stdio: ["ignore", "pipe", "pipe"],
-      env: scopedRunnerEnvironment(buildCursorEnvironment(effectiveConfig.sandbox), memoryRuntime.environment(runId)),
+      env: scopedRunnerEnvironment(buildCursorEnvironment(effectiveConfig.sandbox), { ...memoryRuntime.environment(runId), ...taskRuntime.environment(runId) }),
     });
 
     if (!child.stdout || !child.stderr) {
@@ -2323,7 +2331,7 @@ class RunManager extends EventEmitter {
     if (apps.length) prompt += `\nUse these connected apps for this request: ${apps.map(s => s.name).join(", ")}.`;
     const effort = resolveClaudeCliEffort(effectiveConfig.reasoningEffort);
     const supportsEffort = claudeCliSupportsEffort(executable);
-    const env = scopedRunnerEnvironment(buildClaudeEnvironment(effectiveConfig.sandbox), memoryRuntime.environment(runId));
+    const env = scopedRunnerEnvironment(buildClaudeEnvironment(effectiveConfig.sandbox), { ...memoryRuntime.environment(runId), ...taskRuntime.environment(runId) });
     const permissionMode = effectiveConfig.planMode ? "dontAsk" : "bypassPermissions";
     const args = [
       "-p", "--input-format", "stream-json", "--permission-prompt-tool", "stdio",
@@ -2350,6 +2358,10 @@ class RunManager extends EventEmitter {
       ? claudeMemoryConfig(RUNNER_MCP_DIR, runId, memoryRuntime.url, memoryRuntime.environment(runId).LUMA_MEMORY_TOKEN!)
       : undefined;
     if (memoryConfigFile) args.push("--mcp-config", memoryConfigFile);
+    const tasksConfigFile = effectiveConfig.projectId
+      ? claudeTasksConfig(RUNNER_MCP_DIR, runId, taskRuntime.url, taskRuntime.environment(runId).LUMA_TASKS_TOKEN!)
+      : undefined;
+    if (tasksConfigFile) args.push("--mcp-config", tasksConfigFile);
     if (supportsEffort) {
       args.push("--effort", effort);
     } else {
@@ -2357,7 +2369,7 @@ class RunManager extends EventEmitter {
     }
 
     if (effectiveConfig.planMode) {
-      args.push("--allowedTools", [...CLAUDE_PLAN_ALLOWED_TOOLS, ...(effectiveConfig.projectId ? ["mcp__luma-memory__memory_search", "mcp__luma-memory__memory_get", "mcp__luma-memory__memory_history"] : [])].join(","));
+      args.push("--allowedTools", [...CLAUDE_PLAN_ALLOWED_TOOLS, ...(effectiveConfig.projectId ? ["mcp__luma-memory__memory_search", "mcp__luma-memory__memory_get", "mcp__luma-memory__memory_history", ...taskReadOnlyTools.map(name => `mcp__luma-tasks__${name}`)] : [])].join(","));
       args.push("--disallowedTools", CLAUDE_PLAN_DISALLOWED_TOOLS.join(","));
     }
 
@@ -7272,6 +7284,7 @@ app.post("/api/auth/login", (req, res) => {
 });
 
 app.all("/api/mcp/memory", (req, res) => { void memoryRuntime.handle(req, res); });
+app.all("/api/mcp/tasks", (req, res) => { void taskRuntime.handle(req, res); });
 if (remoteRelay) app.use("/api/remote/device", remoteRelay.pairing);
 app.use(requireAuth);
 if (remoteRelay) app.use("/api/remote", remoteRelay.devices);
@@ -7554,6 +7567,7 @@ runManager.on("sse", (event: SseEvent) => {
 runManager.on("run.lifecycle", (event: RunLifecycleEvent) => {
   if (["completed", "failed", "stopped"].includes(event.kind)) {
     memoryRuntime.revokeRun(event.run.id);
+    taskRuntime.revokeRun(event.run.id);
     fs.rmSync(path.join(RUNNER_MCP_DIR, `${event.run.id}.json`), { force: true });
   }
   try {
@@ -8969,6 +8983,7 @@ const httpServer = app.listen(API_PORT, HOST, () => {
     `[luma-assistant/server] listening on http://${HOST}:${listeningPort} | auth=${AUTH_ENABLED ? "enabled" : "disabled"}`,
   );
   memoryRuntime.url = `http://127.0.0.1:${listeningPort}/api/mcp/memory`;
+  taskRuntime.url = `http://127.0.0.1:${listeningPort}/api/mcp/tasks`;
   sessionTelegramBridge?.start();
   modelCatalogService.start();
   if (desktopMode) void refreshDesktopCursorModels();

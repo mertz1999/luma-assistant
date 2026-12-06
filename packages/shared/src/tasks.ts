@@ -157,3 +157,36 @@ export type TaskListFilter = {
   status?: TaskStatus; priority?: TaskPriority; repositoryId?: string; assignedRunner?: string;
   query?: string; includeArchived?: boolean; includeCancelled?: boolean; limit?: number; offset?: number;
 };
+
+// --- Phase 6: luma-tasks MCP tool input schemas -------------------------------------------
+// The server supplies project/session/run/execution identity; the model may only optionally
+// name a taskId (which the server validates against the run's project and current assignment).
+const taskIdField = { taskId: z.string().min(1).optional() };
+export const taskToolSchemas = {
+  project_list: z.object({}).strict(),
+  project_get: z.object({}).strict(),
+  project_get_context: z.object({}).strict(),
+  project_get_instructions: z.object({}).strict(),
+  project_get_architecture: z.object({}).strict(),
+  project_get_infrastructure: z.object({}).strict(),
+  task_list: z.object({ status: taskStatusSchema.optional(), priority: taskPrioritySchema.optional(), repositoryId: z.string().optional(), query: z.string().max(200).optional(), includeArchived: z.boolean().optional(), limit: z.number().int().positive().max(200).optional() }).strict(),
+  task_get: z.object({ taskId: z.string().min(1) }).strict(),
+  task_get_current: z.object({}).strict(),
+  task_get_spec: z.object({ ...taskIdField }).strict(),
+  task_get_history: z.object({ ...taskIdField }).strict(),
+  task_create: taskInputSchema.strict(),
+  task_update_status: z.object({ ...taskIdField, status: taskStatusSchema, note: z.string().max(4000).optional() }).strict(),
+  task_update_progress: z.object({ ...taskIdField, progress: z.number().int().min(0).max(100), note: z.string().max(4000).optional() }).strict(),
+  task_add_comment: z.object({ ...taskIdField, body: z.string().trim().min(1).max(8000) }).strict(),
+  task_report_blocker: z.object({ ...taskIdField, blocker: z.string().trim().min(1).max(4000), note: z.string().max(4000).optional() }).strict(),
+  task_request_review: z.object({ ...taskIdField, kind: z.string().max(60).optional(), note: z.string().max(4000).optional() }).strict(),
+  task_submit_result: z.object({ ...taskIdField, summary: z.string().trim().min(1).max(8000), status: taskStatusSchema.optional(), note: z.string().max(4000).optional() }).strict(),
+  task_report_tests: z.object({ ...taskIdField, passed: z.boolean(), summary: z.string().trim().min(1).max(8000), evidence: z.string().max(8000).optional() }).strict(),
+} as const;
+export type TaskToolName = keyof typeof taskToolSchemas;
+
+// Read-only tools remain available in plan/ask mode and when memory/writes are disabled.
+export const taskReadOnlyTools: TaskToolName[] = [
+  "project_list", "project_get", "project_get_context", "project_get_instructions", "project_get_architecture",
+  "project_get_infrastructure", "task_list", "task_get", "task_get_current", "task_get_spec", "task_get_history",
+];

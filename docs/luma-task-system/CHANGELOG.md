@@ -1,5 +1,46 @@
 # Luma Task System — Changelog
 
+## Phases 6–8 — luma-tasks MCP, skill, and automatic install for all runners ✅
+
+**Completed functionality**
+- **`luma-tasks` MCP** (`apps/server/src/task-runtime.ts`): in-process, served at
+  `/api/mcp/tasks`, mirroring `MemoryRuntime`'s security model — a per-run bearer token whose
+  grant carries project/session/run and (for autonomous runs) task/execution identity. The
+  model can never supply those IDs; `task_create` etc. are rejected if they do. A session
+  assigned to a task may read across its project but may only *mutate* its assigned task.
+  Tools: `project_list/get/get_context/get_instructions/get_architecture/get_infrastructure`,
+  `task_list/get/get_current/get_spec/get_history/create/update_status/update_progress/
+  add_comment/report_blocker/request_review/submit_result/report_tests`. Read-only subset only
+  in plan/ask mode.
+- **Auto-injection for Claude, Codex and Cursor on every project run** (`runner-tasks.ts` +
+  `index.ts`): Claude gets a second `--mcp-config` file; Codex gets `-c mcp_servers.luma-tasks.*`
+  args + `LUMA_TASKS_TOKEN` env; Cursor gets a `~/.cursor/mcp.json` entry with env interpolation.
+  Tokens are issued at run start next to memory and revoked on completion; secrets are stripped
+  from the runner environment (`scopedRunnerEnvironment` now also strips `LUMA_TASKS_*`).
+- **Skill** `skills/luma-task-management/SKILL.md` (Phase 7): the lifecycle playbook + honesty
+  rules. Auto-synced from `skills/` into `~/.codex/skills`, `~/.claude/skills` and now
+  `~/.cursor/skills` at startup/refresh via the existing managed-skill mechanism.
+
+**Files** — `packages/shared/src/tasks.ts` (`taskToolSchemas`, `taskReadOnlyTools`),
+`packages/shared/src/index.ts` (RunConfig `taskId`/`executionId`); `apps/server/src/task-runtime.ts`,
+`runner-tasks.ts` (new); `apps/server/src/runner-memory.ts` (strip list); `apps/server/src/index.ts`
+(construct runtime, issue/revoke grant, inject per runner, `/api/mcp/tasks` route, URL, Cursor
+skill target, plan-mode read tools); `skills/luma-task-management/SKILL.md`,
+`docs/luma-task-system/MCP.md`, `SKILLS.md` (new); `apps/server/tests/task-mcp.test.ts` (new).
+
+**Decisions** — In-process MCP (not a standalone app) because it needs the run-scoped grant and
+direct `TaskStore`/`ProjectStore` access, exactly like memory. Knowledge/execution tools
+(spec/backlog/log/decision/deployment/execution_*) are intentionally **not stubbed**; they ship
+with their tables in Phases 10–12 so no tool is non-functional.
+
+**Test results** — `task-mcp.test.ts` 3/3 (real StreamableHTTP transport: tool discovery,
+server-owned scope, cross-task refusal, read-only mode, revocation). Full server suite **57/57**;
+`npm run typecheck` + `npm run build` clean.
+
+**Known issues / remaining** — Settings page with per-runner install health/version/repair is
+Phase 13 UI. Desktop-mode skill sync is skipped by the existing design and will be revisited with
+that settings surface (the MCP auto-injection works in both desktop and cloud regardless).
+
 ## Phase 3 — AI-managed task lifecycle ✅
 
 **Completed functionality**

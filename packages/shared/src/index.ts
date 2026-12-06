@@ -210,6 +210,10 @@ export type AgentListResponse = {
 export const runConfigSchema = z.object({
   projectId: z.string().min(1).nullable().optional(),
   memorySessionId: z.string().optional(),
+  // Set by the autonomous task orchestrator (Phase 4) so the luma-tasks MCP scopes the run to
+  // its assigned task/execution. Absent for ordinary chat sessions.
+  taskId: z.string().min(1).nullable().optional(),
+  executionId: z.string().min(1).nullable().optional(),
   runner: runRunnerSchema.default("codex"),
   workspace: z.string().min(1),
   prompt: z.string().min(1),

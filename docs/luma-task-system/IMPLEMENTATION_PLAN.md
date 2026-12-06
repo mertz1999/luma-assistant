@@ -84,16 +84,31 @@ Mapped from the current repository (branch `feature/luma-task-system`, forked of
 - [ ] Every execution ↔ a real Luma session; attempts recorded separately.
 - [ ] Git worktree + branch isolation; resource locks for shared infra.
 
-### Phase 6 — `luma-tasks` MCP  `[ ]`
-- [ ] New `apps/tasks-mcp` + `TaskRuntime`; project/task/knowledge/execution tools.
-- [ ] Validation, project-scoping, run-scoped auth, idempotency, audit history.
+### Phase 6 — `luma-tasks` MCP  `[~]`
+- [x] In-process `TaskRuntime` + `/api/mcp/tasks` (chosen over a standalone app to match the
+      memory MCP's run-scoped model and direct store access). Run-scoped bearer token; identity
+      (project/session/run/task/execution) derived server-side; model-supplied scope rejected.
+- [x] Project tools (list/get/context/instructions/architecture/infrastructure) + task tools
+      (list/get/get_current/get_spec/create/update_status/update_progress/add_comment/
+      report_blocker/request_review/submit_result/report_tests/get_history). Read-only subset
+      available in plan/ask mode. Real-transport tests cover scope, cross-task refusal, revocation.
+- [ ] Knowledge tools (spec_/backlog_/technical_log_/decision_/deployment_) and execution tools
+      land with their tables in Phases 10–12 (not stubbed, to avoid non-functional tools).
 
-### Phase 7 — `luma-task-management` skill  `[ ]`
-- [ ] `skills/luma-task-management/SKILL.md` lifecycle playbook; evidence-required reporting.
+### Phase 7 — `luma-task-management` skill  `[x]`
+- [x] `skills/luma-task-management/SKILL.md` — full lifecycle playbook; evidence-required
+      reporting; honesty rules (no fake tests/approvals/completion; no self-permission).
 
-### Phase 8 — Auto MCP & skill install  `[ ]`
-- [ ] `scripts/ensure-tasks-mcp.cjs` (Claude+Codex, Desktop+Cloud); managed skill install.
-- [ ] Health checks, versioning, repair/refresh, safe when a runner is absent; settings page.
+### Phase 8 — Auto MCP & skill install  `[~]`
+- [x] luma-tasks MCP auto-injected **per run for Claude, Codex and Cursor** alongside luma-memory
+      (Claude `--mcp-config`, Codex `-c mcp_servers.luma-tasks.*` + env token, Cursor
+      `~/.cursor/mcp.json` with env interpolation); token scoped per run and revoked on completion.
+- [x] Skill auto-synced from `skills/` into `~/.codex/skills`, `~/.claude/skills` and (new)
+      `~/.cursor/skills` at startup and on refresh (managed-skill markers; no overwrite of
+      user-owned skills).
+- [ ] Settings page + health checks + explicit version management + manual repair (Phase 13 UI).
+- [ ] Desktop-mode skill sync (currently skipped in desktop mode by existing design) revisited
+      with the Phase 8 settings surface.
 
 ### Phase 9 — Desktop⇄Cloud sync  `[ ]`
 - [ ] Global IDs, revisions, `sync_events` append-only log, `sync_devices`, `sync_conflicts`.
