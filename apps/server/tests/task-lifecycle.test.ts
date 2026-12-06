@@ -1,0 +1,89 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { ProjectStore, ProjectError } from "../src/project-store.js";
+import { TaskStore } from "../src/task-store.js";
+
+const status = (code: number) => (error: unknown) => error instanceof ProjectError && error.status === code;
+const ai = { kind: "session" as const, sessionId: "sess-1", runId: "run-1" };
+const human = { kind: "user" as const };
+
+function setup() {
+  const projects = new ProjectStore(":memory:");
+  const tasks = new TaskStore(projects.db);
+  const project = projects.createProject({ name: "P", instructions: "", allowAgentMemory: true });
+  return { tasks, project, close: () => projects.close() };
+}
+
+test("valid transitions are recorded with provenance; invalid transitions are rejected", () => {
+  const { tasks, project, close } = setup();
+  try {
+    const task = tasks.createTask(project.id, { title: "T" });
+    assert.throws(() => tasks.updateStatus(project.id, task.id, { status: "DEPLOYED" }, ai), status(409)); // BACKLOG->DEPLOYED illegal
+    tasks.updateStatus(project.id, task.id, { status: "READY" }, human);
+    tasks.updateStatus(project.id, task.id, { status: "QUEUED" }, human);
+    const running = tasks.updateStatus(project.id, task.id, { status: "IN_PROGRESS", note: "starting" }, ai);
+    assert.equal(running.status, "IN_PROGRESS");
+    const history = tasks.statusHistory(project.id, task.id);
+    assert.equal(history[0].toStatus, "IN_PROGRESS"); assert.equal(history[0].kind, "status");
+    assert.deepEqual(history[0].actor, ai);
+    assert.equal(history.at(-1)!.kind, "create", "creation is the first recorded event");
+  } finally { close(); }
+});
+
+test("progress, blocker and tests reporting attach evidence without faking completion", () => {
+  const { tasks, project, close } = setup();
+  try {
+    const task = tasks.createTask(project.id, { title: "T" });
+    tasks.updateStatus(project.id, task.id, { status: "READY" }, human);
+    tasks.updateStatus(project.id, task.id, { status: "QUEUED" }, human);
+    tasks.updateStatus(project.id, task.id, { status: "IN_PROGRESS" }, ai);
+    assert.equal(tasks.reportProgress(project.id, task.id, { progress: 40, note: "half" }, ai).progress, 40);
+    const blocked = tasks.reportBlocker(project.id, task.id, { blocker: "missing API key" }, ai);
+    assert.equal(blocked.status, "BLOCKED"); assert.equal(blocked.blocker, "missing API key");
+    tasks.updateStatus(project.id, task.id, { status: "IN_PROGRESS" }, ai); // unblock clears blocker
+    assert.equal(tasks.getTask(project.id, task.id).blocker, null);
+    const tested = tasks.reportTests(project.id, task.id, { passed: false, summary: "2 failing", evidence: "npm test: 2 failed" }, ai);
+    assert.equal(tested.status, "IN_PROGRESS", "reporting failing tests does not complete the task");
+    assert.ok(tasks.statusHistory(project.id, task.id).some(e => e.kind === "tests" && e.note.includes("FAILED")));
+  } finally { close(); }
+});
+
+test("AI cannot cancel, self-approve, or self-complete a task that requires human review", () => {
+  const { tasks, project, close } = setup();
+  try {
+    const task = tasks.createTask(project.id, { title: "T", requiresHumanReview: true });
+    tasks.updateStatus(project.id, task.id, { status: "READY" }, human);
+    tasks.updateStatus(project.id, task.id, { status: "QUEUED" }, human);
+    assert.throws(() => tasks.updateStatus(project.id, task.id, { status: "CANCELLED" }, ai), status(403)); // legal transition, forbidden for AI
+    tasks.updateStatus(project.id, task.id, { status: "IN_PROGRESS" }, ai);
+    assert.throws(() => tasks.updateStatus(project.id, task.id, { status: "COMPLETED" }, ai), status(403));
+    assert.throws(() => tasks.recordReviewDecision(project.id, task.id, { decision: "APPROVED" }, ai), status(403));
+    // AI requests review; a human approves; then completion is permitted.
+    const requested = tasks.requestReview(project.id, task.id, { kind: "implementation", note: "ready" }, ai);
+    assert.equal(requested.status, "NEEDS_HUMAN_REVIEW"); assert.equal(requested.reviewStatus, "REQUESTED");
+    const approved = tasks.recordReviewDecision(project.id, task.id, { decision: "APPROVED", note: "LGTM" }, human);
+    assert.equal(approved.reviewStatus, "APPROVED");
+    const completed = tasks.updateStatus(project.id, task.id, { status: "COMPLETED" }, ai);
+    assert.equal(completed.status, "COMPLETED");
+  } finally { close(); }
+});
+
+test("review changes send the task back; execution, review and deployment statuses stay independent", () => {
+  const { tasks, project, close } = setup();
+  try {
+    const task = tasks.createTask(project.id, { title: "T", requiresHumanReview: true });
+    for (const s of ["READY", "QUEUED"] as const) tasks.updateStatus(project.id, task.id, { status: s }, human);
+    tasks.updateStatus(project.id, task.id, { status: "IN_PROGRESS" }, ai);
+    tasks.requestReview(project.id, task.id, { kind: "implementation" }, ai);
+    const changes = tasks.recordReviewDecision(project.id, task.id, { decision: "CHANGES_REQUESTED", note: "fix naming" }, human);
+    assert.equal(changes.status, "CHANGES_REQUESTED"); assert.equal(changes.reviewStatus, "CHANGES_REQUESTED");
+    tasks.updateStatus(project.id, task.id, { status: "QUEUED" }, human);
+    // A task can be COMPLETED but not DEPLOYED: complete after re-approval, deployment axis separate.
+    tasks.updateStatus(project.id, task.id, { status: "IN_PROGRESS" }, ai);
+    tasks.recordReviewDecision(project.id, task.id, { decision: "APPROVED" }, human);
+    const done = tasks.updateStatus(project.id, task.id, { status: "COMPLETED" }, ai);
+    assert.equal(done.status, "COMPLETED"); assert.equal(done.deploymentStatus, "NONE");
+    const deploying = tasks.setDeploymentStatus(project.id, task.id, { deploymentStatus: "DEPLOYING" }, ai);
+    assert.equal(deploying.status, "COMPLETED"); assert.equal(deploying.deploymentStatus, "DEPLOYING");
+  } finally { close(); }
+});

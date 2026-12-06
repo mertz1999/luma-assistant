@@ -112,6 +112,47 @@ export type TaskComment = {
   authorKind: "user" | "session"; sessionId: string | null; runId: string | null; body: string; createdAt: number;
 };
 
+// --- Phase 3: lifecycle -------------------------------------------------------------------
+// Allowed status transitions. Luma validates every move server-side; an AI session reporting
+// a status it is not permitted to set (or an impossible transition) is rejected.
+export const taskStatusTransitions: Record<TaskStatus, TaskStatus[]> = {
+  BACKLOG: ["READY", "QUEUED", "CANCELLED"],
+  READY: ["QUEUED", "BACKLOG", "CANCELLED"],
+  QUEUED: ["IN_PROGRESS", "READY", "PAUSED", "CANCELLED"],
+  IN_PROGRESS: ["TESTING", "AI_REVIEW", "NEEDS_HUMAN_REVIEW", "CHANGES_REQUESTED", "BLOCKED", "COMPLETED", "FAILED", "PAUSED"],
+  TESTING: ["AI_REVIEW", "NEEDS_HUMAN_REVIEW", "IN_PROGRESS", "COMPLETED", "BLOCKED", "FAILED"],
+  AI_REVIEW: ["NEEDS_HUMAN_REVIEW", "CHANGES_REQUESTED", "IN_PROGRESS", "COMPLETED", "FAILED"],
+  NEEDS_HUMAN_REVIEW: ["CHANGES_REQUESTED", "COMPLETED", "IN_PROGRESS", "FAILED", "CANCELLED"],
+  CHANGES_REQUESTED: ["QUEUED", "READY", "IN_PROGRESS", "CANCELLED"],
+  BLOCKED: ["IN_PROGRESS", "QUEUED", "READY", "FAILED", "CANCELLED"],
+  COMPLETED: ["DEPLOYING", "DEPLOYED", "IN_PROGRESS", "ROLLED_BACK"],
+  DEPLOYING: ["DEPLOYED", "FAILED", "ROLLED_BACK"],
+  DEPLOYED: ["ROLLED_BACK", "COMPLETED"],
+  FAILED: ["QUEUED", "READY", "IN_PROGRESS", "CANCELLED"],
+  PAUSED: ["QUEUED", "IN_PROGRESS", "READY", "CANCELLED"],
+  CANCELLED: ["BACKLOG"],
+  ROLLED_BACK: ["QUEUED", "IN_PROGRESS", "READY", "FAILED", "CANCELLED"],
+};
+
+export const taskLifecycleKinds = ["create", "status", "progress", "blocker", "review_request", "review_decision", "result", "tests", "deployment"] as const;
+export type TaskLifecycleKind = (typeof taskLifecycleKinds)[number];
+
+export const statusUpdateSchema = z.object({ status: taskStatusSchema, note: z.string().max(4000).default("") });
+export const progressUpdateSchema = z.object({ progress: z.number().int().min(0).max(100), note: z.string().max(4000).default("") });
+export const blockerReportSchema = z.object({ blocker: z.string().trim().min(1).max(4000), note: z.string().max(4000).default("") });
+export const reviewRequestSchema = z.object({ kind: z.string().trim().max(60).default("implementation"), note: z.string().max(4000).default("") });
+export const reviewDecisionSchema = z.object({ decision: z.enum(["APPROVED", "REJECTED", "CHANGES_REQUESTED"]), note: z.string().max(4000).default("") });
+export const resultSubmitSchema = z.object({ summary: z.string().trim().min(1).max(8000), status: taskStatusSchema.optional(), note: z.string().max(4000).default("") });
+export const testsReportSchema = z.object({ passed: z.boolean(), summary: z.string().trim().min(1).max(8000), evidence: z.string().max(8000).default("") });
+export const deploymentStatusUpdateSchema = z.object({ deploymentStatus: deploymentStatusSchema, note: z.string().max(4000).default("") });
+
+export type TaskStatusEvent = {
+  id: string; taskId: string; projectId: string; kind: TaskLifecycleKind;
+  fromStatus: TaskStatus | null; toStatus: TaskStatus;
+  reviewStatus: ReviewStatus; deploymentStatus: DeploymentStatus; progress: number;
+  note: string; actor: { kind: "user" | "session"; sessionId?: string; runId?: string }; createdAt: number;
+};
+
 export type TaskListFilter = {
   status?: TaskStatus; priority?: TaskPriority; repositoryId?: string; assignedRunner?: string;
   query?: string; includeArchived?: boolean; includeCancelled?: boolean; limit?: number; offset?: number;

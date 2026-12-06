@@ -2,7 +2,10 @@ import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import {
   taskInputSchema, taskUpdateSchema, taskReorderSchema, taskCommentSchema, taskArchiveSchema,
-  type Task, type TaskComment, type TaskListFilter, type TaskSpecRevision, type TaskSpecSnapshot,
+  statusUpdateSchema, progressUpdateSchema, blockerReportSchema, reviewRequestSchema, reviewDecisionSchema,
+  resultSubmitSchema, testsReportSchema, deploymentStatusUpdateSchema, taskStatusTransitions,
+  type Task, type TaskComment, type TaskListFilter, type TaskSpecRevision, type TaskSpecSnapshot, type TaskStatusEvent,
+  type TaskStatus, type TaskLifecycleKind,
 } from "@luma/shared";
 import { ProjectError } from "./project-store.js";
 
@@ -116,6 +119,7 @@ export class TaskStore {
       this.writeDependencies(projectId, id, data.dependencies);
       const created = this.taskRow(projectId, id);
       this.recordSpecRevision(created, 1, "Task created.", actor);
+      this.recordEvent(created, "create", null, "Task created.", actor);
       return created;
     }).immediate();
     this.onChange({ kind: "task.updated", projectId, taskId: id });
@@ -206,10 +210,135 @@ export class TaskStore {
       if (before.status === "IN_PROGRESS" || before.status === "DEPLOYING") throw new ProjectError("Stop the running execution before cancelling this task.", 409);
       const now = Date.now();
       this.db.prepare("UPDATE tasks SET status = 'CANCELLED', cancelled_at = ?, revision = revision + 1, updated_at = ? WHERE project_id = ? AND id = ?").run(now, now, projectId, id);
-      return this.taskRow(projectId, id);
+      const after = this.taskRow(projectId, id);
+      this.recordEvent(after, "status", before.status, "Task cancelled.", { kind: "user" });
+      return after;
     }).immediate();
     this.onChange({ kind: "task.updated", projectId, taskId: id });
     return task;
+  }
+
+  // --- Phase 3: AI-managed lifecycle ------------------------------------------------------
+  private recordEvent(task: Task, kind: TaskLifecycleKind, fromStatus: TaskStatus | null, note: string, actor: TaskActor): void {
+    this.db.prepare(`INSERT INTO task_status_history (id, task_id, project_id, kind, from_status, to_status, review_status, deployment_status, progress, note, actor, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(randomUUID(), task.id, task.projectId, kind, fromStatus, task.status, task.reviewStatus, task.deploymentStatus, task.progress, note, JSON.stringify(actor), Date.now());
+  }
+
+  private assertTransition(from: TaskStatus, to: TaskStatus): void {
+    if (from === to) return;
+    if (!taskStatusTransitions[from]?.includes(to)) throw new ProjectError(`Cannot move task from ${from} to ${to}.`, 409);
+  }
+
+  // The AI (session actor) may not cancel a task, nor complete/deploy one that requires human
+  // review before that review has actually been granted by a human. It can only request review.
+  private assertStatusPermission(task: Task, target: TaskStatus, actor: TaskActor): void {
+    if (actor.kind !== "session") return;
+    if (target === "CANCELLED") throw new ProjectError("Only a human can cancel a task.", 403);
+    if (["COMPLETED", "DEPLOYING", "DEPLOYED"].includes(target) && task.requiresHumanReview && task.reviewStatus !== "APPROVED")
+      throw new ProjectError("This task requires human review before completion or deployment. Request review (NEEDS_HUMAN_REVIEW) instead.", 403);
+  }
+
+  private lifecycle(projectId: string, id: string, actor: TaskActor, mutate: (before: Task) => { note: string; kind: TaskLifecycleKind; fromStatus: TaskStatus | null }): Task {
+    this.requireProject(projectId);
+    const task = this.db.transaction(() => {
+      const before = this.taskRow(projectId, id);
+      if (before.status === "CANCELLED" || before.archivedAt !== null) throw new ProjectError("This task is cancelled or archived and cannot change state.", 409);
+      const { note, kind, fromStatus } = mutate(before);
+      const after = this.taskRow(projectId, id);
+      this.recordEvent(after, kind, fromStatus, note, actor);
+      return after;
+    }).immediate();
+    this.onChange({ kind: "task.updated", projectId, taskId: id });
+    return task;
+  }
+
+  private bump(projectId: string, id: string, sets: Record<string, unknown>): void {
+    const keys = Object.keys(sets);
+    this.db.prepare(`UPDATE tasks SET ${keys.map(k => `${k} = ?`).join(", ")}, revision = revision + 1, updated_at = ? WHERE project_id = ? AND id = ?`)
+      .run(...keys.map(k => sets[k]), Date.now(), projectId, id);
+  }
+
+  updateStatus(projectId: string, id: string, input: unknown, actor: TaskActor = userActor): Task {
+    const data = statusUpdateSchema.parse(input);
+    return this.lifecycle(projectId, id, actor, before => {
+      this.assertTransition(before.status, data.status);
+      this.assertStatusPermission(before, data.status, actor);
+      const sets: Record<string, unknown> = { status: data.status };
+      if (data.status !== "BLOCKED") sets.blocker = null;
+      this.bump(projectId, id, sets);
+      return { note: data.note, kind: "status", fromStatus: before.status };
+    });
+  }
+
+  reportProgress(projectId: string, id: string, input: unknown, actor: TaskActor = userActor): Task {
+    const data = progressUpdateSchema.parse(input);
+    return this.lifecycle(projectId, id, actor, before => {
+      this.bump(projectId, id, { progress: data.progress });
+      return { note: data.note, kind: "progress", fromStatus: before.status };
+    });
+  }
+
+  reportBlocker(projectId: string, id: string, input: unknown, actor: TaskActor = userActor): Task {
+    const data = blockerReportSchema.parse(input);
+    return this.lifecycle(projectId, id, actor, before => {
+      this.assertTransition(before.status, "BLOCKED");
+      this.bump(projectId, id, { status: "BLOCKED", blocker: data.blocker });
+      return { note: data.note || data.blocker, kind: "blocker", fromStatus: before.status };
+    });
+  }
+
+  requestReview(projectId: string, id: string, input: unknown, actor: TaskActor = userActor): Task {
+    const data = reviewRequestSchema.parse(input);
+    return this.lifecycle(projectId, id, actor, before => {
+      this.assertTransition(before.status, "NEEDS_HUMAN_REVIEW");
+      this.bump(projectId, id, { status: "NEEDS_HUMAN_REVIEW", review_status: "REQUESTED" });
+      return { note: `[${data.kind}] ${data.note}`.trim(), kind: "review_request", fromStatus: before.status };
+    });
+  }
+
+  // Human-only: an AI session may never record an approval/rejection on its own task.
+  recordReviewDecision(projectId: string, id: string, input: unknown, actor: TaskActor = userActor): Task {
+    const data = reviewDecisionSchema.parse(input);
+    if (actor.kind !== "user") throw new ProjectError("Only a human can approve, reject or request changes on a review.", 403);
+    return this.lifecycle(projectId, id, actor, before => {
+      this.bump(projectId, id, { review_status: data.decision });
+      if (data.decision === "CHANGES_REQUESTED" && taskStatusTransitions[before.status]?.includes("CHANGES_REQUESTED")) this.bump(projectId, id, { status: "CHANGES_REQUESTED" });
+      return { note: data.note, kind: "review_decision", fromStatus: before.status };
+    });
+  }
+
+  submitResult(projectId: string, id: string, input: unknown, actor: TaskActor = userActor): Task {
+    const data = resultSubmitSchema.parse(input);
+    return this.lifecycle(projectId, id, actor, before => {
+      if (data.status) { this.assertTransition(before.status, data.status); this.assertStatusPermission(before, data.status, actor); this.bump(projectId, id, { status: data.status }); }
+      return { note: `${data.summary}${data.note ? `\n\n${data.note}` : ""}`, kind: "result", fromStatus: before.status };
+    });
+  }
+
+  reportTests(projectId: string, id: string, input: unknown, actor: TaskActor = userActor): Task {
+    const data = testsReportSchema.parse(input);
+    return this.lifecycle(projectId, id, actor, before => ({
+      note: `tests ${data.passed ? "PASSED" : "FAILED"}: ${data.summary}${data.evidence ? `\n\nEvidence:\n${data.evidence}` : ""}`,
+      kind: "tests", fromStatus: before.status,
+    }));
+  }
+
+  setDeploymentStatus(projectId: string, id: string, input: unknown, actor: TaskActor = userActor): Task {
+    const data = deploymentStatusUpdateSchema.parse(input);
+    return this.lifecycle(projectId, id, actor, before => {
+      this.bump(projectId, id, { deployment_status: data.deploymentStatus });
+      return { note: data.note, kind: "deployment", fromStatus: before.status };
+    });
+  }
+
+  statusHistory(projectId: string, id: string): TaskStatusEvent[] {
+    this.requireProject(projectId);
+    this.taskRow(projectId, id);
+    return (this.db.prepare(`SELECT id, task_id AS taskId, project_id AS projectId, kind, from_status AS fromStatus, to_status AS toStatus, review_status AS reviewStatus,
+      deployment_status AS deploymentStatus, progress, note, actor, created_at AS createdAt
+      FROM task_status_history WHERE project_id = ? AND task_id = ? ORDER BY created_at DESC, id`).all(projectId, id) as Array<Record<string, any>>)
+      .map(row => ({ ...(row as TaskStatusEvent), actor: JSON.parse(row.actor) }));
   }
 
   // Freeze the current specification when execution begins so later edits do not silently

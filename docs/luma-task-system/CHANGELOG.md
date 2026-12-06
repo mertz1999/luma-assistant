@@ -1,5 +1,34 @@
 # Luma Task System — Changelog
 
+## Phase 3 — AI-managed task lifecycle ✅
+
+**Completed functionality**
+- `task_status_history` table (`user_version` 3 → 4), append-only. Every lifecycle event
+  records kind, from/to status, review+deployment status, progress, note, actor
+  (user|session + session/run IDs) and timestamp.
+- Server-validated 16-state transition machine (`taskStatusTransitions` in `@luma/shared`);
+  illegal transitions are rejected (409).
+- Lifecycle operations on `TaskStore`: `updateStatus`, `reportProgress`, `reportBlocker`
+  (→ BLOCKED + blocker text, auto-cleared on resume), `requestReview` (→ NEEDS_HUMAN_REVIEW,
+  review REQUESTED), `recordReviewDecision` (**human-only**), `submitResult`, `reportTests`
+  (records PASS/FAIL + evidence, never auto-completes), `setDeploymentStatus`, `statusHistory`.
+- Permission rules (decision D4 + security): an AI *session* actor may not cancel a task, may
+  not approve/reject/request-changes on a review, and may not move a review-gated task to
+  COMPLETED/DEPLOYING/DEPLOYED until a human has recorded APPROVED. Execution, review and
+  deployment statuses remain independent (a task can be COMPLETED but not DEPLOYED).
+
+**Files** — `packages/shared/src/tasks.ts` (transition map, lifecycle schemas, `TaskStatusEvent`);
+`apps/server/src/project-store.ts` (schema v4 + `task_status_history`); `apps/server/src/task-store.ts`
+(lifecycle methods, provenance, permission guards); `apps/server/src/task-api.ts` (status/progress/
+blocker/review/result/tests/deployment/history routes); `apps/server/tests/task-lifecycle.test.ts` (new).
+
+**Test results** — `task-lifecycle.test.ts` 4/4; full task-system suite 24/24; typecheck + build green.
+
+**Known issues / remaining** — Review decisions over REST currently assume a human caller
+(`{kind:"user"}`); authenticated human identity + the Review Center UI arrive with Phase 12/13.
+AI access to these operations is wired in Phase 6 (luma-tasks MCP), which passes a session actor
+derived from the run grant.
+
 ## Phase 2 — Task management ✅ (lifecycle validation follows in Phase 3)
 
 **Completed functionality**

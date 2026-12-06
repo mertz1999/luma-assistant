@@ -12,7 +12,7 @@ export class ProjectError extends Error {
   constructor(message: string, public status = 400) { super(message); }
 }
 // Current schema version of data/projects.sqlite. Bump when adding a migration below.
-const PROJECT_DB_VERSION = 3;
+const PROJECT_DB_VERSION = 4;
 type Binding = { id: string; projectId: string | null };
 type Change = { kind: "project.updated" | "memory.updated" | "repository.updated"; projectId?: string; memoryId?: string; repositoryId?: string; sessionId?: string };
 const user: MemoryActor = { kind: "user" };
@@ -100,6 +100,12 @@ export class ProjectStore {
           author_kind TEXT NOT NULL, session_id TEXT, run_id TEXT, body TEXT NOT NULL, created_at INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_task_comments_task ON task_comments(task_id, created_at);
+        CREATE TABLE IF NOT EXISTS task_status_history (
+          id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), project_id TEXT NOT NULL REFERENCES assistant_projects(id),
+          kind TEXT NOT NULL, from_status TEXT, to_status TEXT NOT NULL, review_status TEXT NOT NULL, deployment_status TEXT NOT NULL,
+          progress INTEGER NOT NULL, note TEXT NOT NULL, actor TEXT NOT NULL, created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_task_status_history_task ON task_status_history(task_id, created_at);
       `);
       // Migration 1 -> 2: project knowledge fields. Additive columns with defaults so existing rows survive.
       this.addColumn("assistant_projects", "description", "TEXT NOT NULL DEFAULT ''");

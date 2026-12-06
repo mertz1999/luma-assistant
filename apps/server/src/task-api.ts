@@ -35,6 +35,15 @@ export function createTaskRouter(store: TaskStore): Router {
   router.post(`${base}/:taskId/archive`, route(req => ({ task: store.archiveTask(req.params.projectId, req.params.taskId, req.body) })));
   router.post(`${base}/:taskId/unarchive`, route(req => ({ task: store.unarchiveTask(req.params.projectId, req.params.taskId, req.body) })));
   router.post(`${base}/:taskId/cancel`, route(req => ({ task: store.cancelTask(req.params.projectId, req.params.taskId, req.body) })));
+  router.post(`${base}/:taskId/status`, route(req => ({ task: store.updateStatus(req.params.projectId, req.params.taskId, req.body) })));
+  router.post(`${base}/:taskId/progress`, route(req => ({ task: store.reportProgress(req.params.projectId, req.params.taskId, req.body) })));
+  router.post(`${base}/:taskId/blocker`, route(req => ({ task: store.reportBlocker(req.params.projectId, req.params.taskId, req.body) })));
+  router.post(`${base}/:taskId/request-review`, route(req => ({ task: store.requestReview(req.params.projectId, req.params.taskId, req.body) })));
+  router.post(`${base}/:taskId/review-decision`, route(req => ({ task: store.recordReviewDecision(req.params.projectId, req.params.taskId, req.body, { kind: "user" }) })));
+  router.post(`${base}/:taskId/result`, route(req => ({ task: store.submitResult(req.params.projectId, req.params.taskId, req.body) })));
+  router.post(`${base}/:taskId/tests`, route(req => ({ task: store.reportTests(req.params.projectId, req.params.taskId, req.body) })));
+  router.post(`${base}/:taskId/deployment-status`, route(req => ({ task: store.setDeploymentStatus(req.params.projectId, req.params.taskId, req.body) })));
+  router.get(`${base}/:taskId/history`, route(req => ({ history: store.statusHistory(req.params.projectId, req.params.taskId) })));
   router.get(`${base}/:taskId/spec-history`, route(req => ({ revisions: store.specHistory(req.params.projectId, req.params.taskId) })));
   router.get(`${base}/:taskId/comments`, route(req => ({ comments: store.listComments(req.params.projectId, req.params.taskId) })));
   router.post(`${base}/:taskId/comments`, route(req => ({ comment: store.addComment(req.params.projectId, req.params.taskId, req.body) })));

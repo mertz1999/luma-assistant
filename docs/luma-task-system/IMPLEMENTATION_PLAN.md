@@ -65,9 +65,14 @@ Mapped from the current repository (branch `feature/luma-task-system`, forked of
 - [x] REST router (`task-api.ts`), wired store + SSE `task.updated`; 6 tests pass.
 - [ ] Web UI (Phase 13). Validated status-transition machine + history (Phase 3).
 
-### Phase 3 — AI-managed lifecycle  `[ ]`
-- [ ] 16-state machine + validated transitions + `task_status_history` (immutable).
-- [ ] Separate execution/review/deployment status; permission enforcement; no self-approval.
+### Phase 3 — AI-managed lifecycle  `[~]`
+- [x] 16-state machine + validated transitions + immutable `task_status_history` (user_version → 4).
+- [x] Lifecycle ops: update status, report progress, report blocker, request review, record
+      review decision (human-only), submit result, report tests, set deployment status.
+- [x] Separate execution/review/deployment axes; AI cannot cancel, self-approve, or
+      self-complete a review-gated task; every event carries actor/session/run provenance.
+- [x] 4 lifecycle tests; 24/24 task-system tests pass; typecheck + build green.
+- [ ] Exposed to AI via MCP (Phase 6) and surfaced in UI (Phase 13).
 
 ### Phase 4 — Scheduler & orchestrator  `[ ]`
 - [ ] Config (working hours/days/tz, concurrency caps, worker pools, retries, reserved capacity).
