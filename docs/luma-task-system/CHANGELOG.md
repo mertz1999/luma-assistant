@@ -1,5 +1,49 @@
 # Luma Task System — Changelog
 
+## Phase 4 — Autonomous task orchestrator ✅ (+ Phase 5 execution/lock primitives)
+
+**Completed functionality**
+- Schema v5: `task_executions` (one row per attempt, with lease owner/expiry, heartbeat, run &
+  session ids, snapshot, branch, worktree path, outcome), `resource_locks`, `task_system_config`.
+- `ExecutionConfig` (`@luma/shared`): enable/pause/emergency-stop, working hours/days/timezone,
+  max concurrent (global + per-project), Claude/Codex/Cursor worker pools, desktop/cloud limits,
+  retry max-attempts, execution timeout, reserved manual slots, default runner. Stored in
+  `task_system_config`, edited over REST.
+- `TaskOrchestrator` (`orchestrator.ts`) — dependency-injected runner + clock for deterministic
+  tests. Scheduling pass: pick eligible tasks (status READY/QUEUED, dependencies COMPLETED/
+  DEPLOYED, `scheduledStartAt` due, no active execution), sorted by priority then manual order;
+  enforce global/per-project/per-runner/per-environment caps and the schedule window; **atomically
+  claim** a task (the lease prevents duplicate execution); snapshot the spec; move it to
+  IN_PROGRESS; start a real Luma session via the `RunManager` adapter with `taskId`/`executionId`
+  set (so the MCP grant is scoped to the assignment); on process outcome, record success/failure
+  and retry up to `maxAttempts`. A completed run never auto-completes the task (the AI owns that).
+- Lease expiry + heartbeats (bumped on run updates) + `recover()` to orphan-and-requeue
+  interrupted executions on restart (without reassigning a lease that has not actually expired).
+- Controls: enable/disable/pause/resume, **emergency stop** (stops running runs + fails their
+  tasks), manual **run-now**, manual **tick**. REST under `/api/orchestrator/*` and
+  `/api/projects/:p/tasks/:t/run-now`; a 15s background tick; wired to `run.lifecycle`.
+
+**Files** — `packages/shared/src/tasks.ts` (`executionConfigSchema`, `TaskExecution`,
+`ResourceLock`); `apps/server/src/project-store.ts` (schema v5); `apps/server/src/orchestrator-store.ts`,
+`orchestrator.ts` (new); `apps/server/src/index.ts` (construct, adapter, REST, timer, lifecycle
+hook, `.tasks.json` cleanup); `apps/server/src/task-store.ts` (status-history ordering fix);
+`apps/server/tests/orchestrator.test.ts` (new).
+
+**Decisions** — Orchestrator is a DI core wrapping `RunManager.startRun`, not a parallel runner
+stack (D3). Autonomous workers run with `sandbox: workspace-write`, `approvalPolicy: never` (they
+cannot prompt) rather than inheriting manual unrestricted settings — Phase 16 tightens this.
+Cross-device double-claim prevention is the single-DB lease today; Phase 9 extends it to a
+central coordinator. Fixed a real ordering bug: `task_status_history` now tie-breaks by `rowid`
+(insertion order), not a random UUID, so same-millisecond events read back deterministically.
+
+**Test results** — `orchestrator.test.ts` 6/6 (eligibility/deps/priority, concurrency caps,
+atomic lease / no double execution, completion-isn't-completion + retry-to-maxAttempts, pause/
+emergency-stop/run-now, schedule window + orphan recovery). Full server suite **63/63**, stable
+across repeated runs; `npm run typecheck` + `npm run build` clean.
+
+**Known issues / remaining** — Git worktree isolation + branch-per-task + cross-review/research
+modes are the rest of Phase 5. Orchestrator UI (Active Workers, Scheduler) is Phase 13.
+
 ## Phases 6–8 — luma-tasks MCP, skill, and automatic install for all runners ✅
 
 **Completed functionality**

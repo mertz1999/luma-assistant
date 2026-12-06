@@ -6,6 +6,8 @@ import { TaskStore } from "./task-store.js";
 import { createTaskRouter } from "./task-api.js";
 import { TaskRuntime } from "./task-runtime.js";
 import { codexTasksArgs, claudeTasksConfig, ensureCursorTasksConfig } from "./runner-tasks.js";
+import { OrchestratorStore } from "./orchestrator-store.js";
+import { TaskOrchestrator } from "./orchestrator.js";
 import { MemoryRuntime } from "./memory-runtime.js";
 import { codexMemoryArgs, claudeMemoryConfig, ensureCursorMemoryConfig, scopedRunnerEnvironment } from "./runner-memory.js";
 import { desktopMode, desktopWorkspaces, assertDesktopWorkspace, assertDesktopFile, desktopCommand, desktopDefaultSandbox, desktopProbeCommand, desktopRunnerEnvironment, inside } from "./desktop-policy.js";
@@ -7334,6 +7336,40 @@ if (desktopMode) {
 const runManager = new RunManager(CODEX_PATH);
 const persisted = loadPersistedRuns();
 runManager.loadPersisted(persisted.runs, persisted.approvals);
+
+// --- Autonomous task orchestrator (Phase 4) -------------------------------------------------
+const orchestratorStore = new OrchestratorStore(projectStore.db);
+const DEFAULT_RUNNER_MODEL: Record<string, string> = { claude: DEFAULT_CLAUDE_MODEL, codex: DEFAULT_CODEX_MODEL, cursor: DEFAULT_CURSOR_MODEL };
+const taskOrchestrator = new TaskOrchestrator({
+  projects: projectStore, tasks: taskStore, store: orchestratorStore,
+  deviceId: process.env.LUMA_DEVICE_ID || os.hostname(),
+  defaultEnvironment: desktopMode ? "desktop" : "cloud",
+  log: message => console.log(`[orchestrator] ${message}`),
+  runner: {
+    hasCapacity: () => runManager.hasCapacity(),
+    stopRun: runId => { try { runManager.stopRun(runId, "Stopped by orchestrator."); } catch { /* best effort */ } },
+    startRun: ({ execution, task, snapshot }) => {
+      const repo = task.repositoryId ? projectStore.getRepository(task.projectId, task.repositoryId) : null;
+      const repoPath = repo ? (execution.environment === "desktop" ? repo.desktopPath : repo.cloudPath) : "";
+      const workspace = repoPath || defaultWorkspace;
+      const prompt = [
+        "You are an autonomous Luma task worker. Follow the luma-task-management skill exactly.",
+        `Your assigned task is "${task.title}" (#${task.seq}). Call task_get_current and task_get_spec for the authoritative specification and acceptance criteria (snapshot ${snapshot.id}), read project context and prior decisions, then implement it.`,
+        "Report progress, blockers and test results honestly via the luma-tasks tools, and request human review when required. Never fake tests, approvals, or completion; a finished run is not the same as a completed task.",
+      ].join("\n\n");
+      const run = runManager.startRun({
+        projectId: task.projectId, taskId: task.id, executionId: execution.id,
+        runner: execution.runner, workspace, prompt,
+        model: task.model || DEFAULT_RUNNER_MODEL[execution.runner] || DEFAULT_CLAUDE_MODEL,
+        reasoningEffort: (task.reasoningEffort || "high") as RunConfig["reasoningEffort"],
+        sandbox: "workspace-write", approvalPolicy: "never", planMode: false, askMode: false,
+        attachments: [], skills: [], agents: [],
+      });
+      return { runId: run.id, sessionId: run.sessionId };
+    },
+  },
+});
+taskOrchestrator.recover();
 const sseClients = new Set<express.Response>();
 projectStore.onChange = change => broadcastSse({ kind: change.kind, at: Date.now(), payload: { ...change } });
 taskStore.onChange = change => broadcastSse({ kind: change.kind, at: Date.now(), payload: { ...change } });
@@ -7566,9 +7602,13 @@ runManager.on("sse", (event: SseEvent) => {
 });
 runManager.on("run.lifecycle", (event: RunLifecycleEvent) => {
   if (["completed", "failed", "stopped"].includes(event.kind)) {
+    try { taskOrchestrator.onRunOutcome(event.run.id, event.kind as "completed" | "failed" | "stopped", event.run.lastError ?? undefined); } catch (error) { console.error("[orchestrator] outcome handling failed", error); }
     memoryRuntime.revokeRun(event.run.id);
     taskRuntime.revokeRun(event.run.id);
     fs.rmSync(path.join(RUNNER_MCP_DIR, `${event.run.id}.json`), { force: true });
+    fs.rmSync(path.join(RUNNER_MCP_DIR, `${event.run.id}.tasks.json`), { force: true });
+  } else if (event.kind === "updated") {
+    try { taskOrchestrator.heartbeat(event.run.id); } catch { /* best effort */ }
   }
   try {
     messageProjector.onLifecycle(event);
@@ -7615,6 +7655,22 @@ app.use("/api", createProjectRouter(projectStore, {
   },
 }));
 app.use("/api", createTaskRouter(taskStore));
+{
+  const orch = (fn: (req: express.Request) => unknown) => (req: express.Request, res: express.Response) => {
+    try { res.json({ ok: true, data: fn(req) }); } catch (error) { projectApiError(error, res); }
+  };
+  app.get("/api/orchestrator/config", orch(() => ({ config: taskOrchestrator.getConfig(), active: taskOrchestrator.activeExecutions() })));
+  app.put("/api/orchestrator/config", orch(req => ({ config: taskOrchestrator.setConfig(req.body) })));
+  app.post("/api/orchestrator/enable", orch(() => ({ config: taskOrchestrator.enable() })));
+  app.post("/api/orchestrator/disable", orch(() => ({ config: taskOrchestrator.disable() })));
+  app.post("/api/orchestrator/pause", orch(() => ({ config: taskOrchestrator.pause() })));
+  app.post("/api/orchestrator/resume", orch(() => ({ config: taskOrchestrator.resume() })));
+  app.post("/api/orchestrator/emergency-stop", orch(() => ({ config: taskOrchestrator.emergencyStop() })));
+  app.post("/api/orchestrator/clear-emergency-stop", orch(() => ({ config: taskOrchestrator.clearEmergencyStop() })));
+  app.post("/api/orchestrator/tick", orch(() => ({ started: taskOrchestrator.tick() })));
+  app.get("/api/orchestrator/executions", orch(req => ({ executions: orchestratorStore.listExecutions({ taskId: typeof req.query.taskId === "string" ? req.query.taskId : undefined, projectId: typeof req.query.projectId === "string" ? req.query.projectId : undefined, limit: Number(req.query.limit) || 200 }) })));
+  app.post("/api/projects/:projectId/tasks/:taskId/run-now", orch(req => ({ execution: taskOrchestrator.runTaskNow(req.params.projectId, req.params.taskId) })));
+}
 
 function apiOk<T>(data: T): ApiResponse<T> {
   return { ok: true, data };
@@ -8984,6 +9040,8 @@ const httpServer = app.listen(API_PORT, HOST, () => {
   );
   memoryRuntime.url = `http://127.0.0.1:${listeningPort}/api/mcp/memory`;
   taskRuntime.url = `http://127.0.0.1:${listeningPort}/api/mcp/tasks`;
+  // Periodic scheduling pass; a no-op unless autonomous execution is enabled in the config.
+  setInterval(() => { try { taskOrchestrator.tick(); } catch (error) { console.error("[orchestrator] tick failed", error); } }, 15_000).unref();
   sessionTelegramBridge?.start();
   modelCatalogService.start();
   if (desktopMode) void refreshDesktopCursorModels();

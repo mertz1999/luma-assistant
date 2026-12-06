@@ -337,7 +337,7 @@ export class TaskStore {
     this.taskRow(projectId, id);
     return (this.db.prepare(`SELECT id, task_id AS taskId, project_id AS projectId, kind, from_status AS fromStatus, to_status AS toStatus, review_status AS reviewStatus,
       deployment_status AS deploymentStatus, progress, note, actor, created_at AS createdAt
-      FROM task_status_history WHERE project_id = ? AND task_id = ? ORDER BY created_at DESC, id`).all(projectId, id) as Array<Record<string, any>>)
+      FROM task_status_history WHERE project_id = ? AND task_id = ? ORDER BY created_at DESC, rowid DESC`).all(projectId, id) as Array<Record<string, any>>)
       .map(row => ({ ...(row as TaskStatusEvent), actor: JSON.parse(row.actor) }));
   }
 

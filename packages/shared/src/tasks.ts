@@ -190,3 +190,50 @@ export const taskReadOnlyTools: TaskToolName[] = [
   "project_list", "project_get", "project_get_context", "project_get_instructions", "project_get_architecture",
   "project_get_infrastructure", "task_list", "task_get", "task_get_current", "task_get_spec", "task_get_history",
 ];
+
+// --- Phase 4/5: orchestrator config & executions ------------------------------------------
+export const executionRunnerSchema = z.enum(["claude", "codex", "cursor"]);
+export const executionConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  paused: z.boolean().default(false),
+  emergencyStopped: z.boolean().default(false),
+  maxConcurrentTasks: z.number().int().min(1).max(64).default(3),
+  maxConcurrentPerProject: z.number().int().min(1).max(32).default(1),
+  workers: z.object({
+    claude: z.number().int().min(0).max(32).default(2),
+    codex: z.number().int().min(0).max(32).default(1),
+    cursor: z.number().int().min(0).max(32).default(0),
+  }).default({}),
+  environmentLimits: z.object({
+    desktop: z.number().int().min(0).max(32).default(8),
+    cloud: z.number().int().min(0).max(32).default(8),
+  }).default({}),
+  schedule: z.object({
+    enabled: z.boolean().default(false),
+    timezone: z.string().default("UTC"),
+    start: z.string().regex(/^\d{2}:\d{2}$/).default("22:00"),
+    end: z.string().regex(/^\d{2}:\d{2}$/).default("06:00"),
+    days: z.array(z.number().int().min(0).max(6)).default([0, 1, 2, 3, 4, 5, 6]),
+  }).default({}),
+  retry: z.object({ maxAttempts: z.number().int().min(1).max(10).default(3) }).default({}),
+  executionTimeoutMs: z.number().int().positive().default(3_600_000),
+  reservedManualSlots: z.number().int().min(0).max(32).default(1),
+  finishRunningTasksAfterHours: z.boolean().default(true),
+  defaultRunner: executionRunnerSchema.default("claude"),
+});
+export type ExecutionConfig = z.infer<typeof executionConfigSchema>;
+
+export const executionStatusSchema = z.enum(["queued", "running", "succeeded", "failed", "stopped", "timed_out", "orphaned"]);
+export type ExecutionStatus = z.infer<typeof executionStatusSchema>;
+
+export type TaskExecution = {
+  id: string; taskId: string; projectId: string; attempt: number;
+  runner: z.infer<typeof executionRunnerSchema>; model: string; reasoningEffort: string; environment: "desktop" | "cloud";
+  status: ExecutionStatus; runId: string | null; sessionId: string | null; snapshotId: string | null;
+  branch: string | null; worktreePath: string | null;
+  leaseOwner: string; leaseExpiresAt: number; heartbeatAt: number;
+  startedAt: number | null; finishedAt: number | null; error: string | null; resultSummary: string | null;
+  createdAt: number; updatedAt: number;
+};
+
+export type ResourceLock = { id: string; projectId: string | null; key: string; holderExecutionId: string; acquiredAt: number; expiresAt: number };

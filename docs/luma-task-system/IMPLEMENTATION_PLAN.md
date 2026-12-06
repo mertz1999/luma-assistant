@@ -74,10 +74,23 @@ Mapped from the current repository (branch `feature/luma-task-system`, forked of
 - [x] 4 lifecycle tests; 24/24 task-system tests pass; typecheck + build green.
 - [ ] Exposed to AI via MCP (Phase 6) and surfaced in UI (Phase 13).
 
-### Phase 4 — Scheduler & orchestrator  `[ ]`
-- [ ] Config (working hours/days/tz, concurrency caps, worker pools, retries, reserved capacity).
-- [ ] Eligible-task selection → atomic lease → workspace prep → run → monitor → release.
-- [ ] Leases, heartbeats, restart recovery; pause/stop/emergency-stop; sequential + parallel.
+### Phase 4 — Scheduler & orchestrator  `[~]`
+- [x] `ExecutionConfig` (enable, working hours/days/tz, max concurrent, per-project, worker
+      pools, environment limits, retry, timeout, reserved manual slots) — UI-editable via REST.
+- [x] `TaskOrchestrator` (DI runner + clock): eligible-task selection (deps, schedule, priority,
+      manual order) → atomic lease (`task_executions`) → spec snapshot → status IN_PROGRESS →
+      start real Luma session with `taskId`/`executionId` → monitor → outcome/retry → release.
+- [x] Leases + expiry, heartbeats on run updates, `recover()` for restart/orphan handling;
+      pause/resume/emergency-stop (stops running runs); manual `run-now`; sequential + parallel.
+- [x] Real `RunManager` adapter + REST controls + 15s tick timer + run-lifecycle hook.
+- [x] 6 deterministic orchestrator tests (simulated runner + injected clock).
+- [ ] Cross-device double-claim prevention hardening lands with Phase 9 sync; UI in Phase 13.
+
+### Phase 5 — Claude/Codex integration  `[~]`
+- [x] Executions recorded separately per attempt (`task_executions`); every execution creates a
+      real Luma session linked by `taskId`/`executionId`; `resource_locks` table + acquire/release.
+- [ ] Git worktree isolation + branch-per-task, cross-review/research modes, auto-select
+      refinement (next; builds on the execution + lock primitives shipped here).
 
 ### Phase 5 — Claude/Codex integration  `[ ]`
 - [ ] Execution modes (implement/review/cross-review/research/auto-select), per scope config.

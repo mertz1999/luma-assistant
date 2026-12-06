@@ -12,7 +12,7 @@ export class ProjectError extends Error {
   constructor(message: string, public status = 400) { super(message); }
 }
 // Current schema version of data/projects.sqlite. Bump when adding a migration below.
-const PROJECT_DB_VERSION = 4;
+const PROJECT_DB_VERSION = 5;
 type Binding = { id: string; projectId: string | null };
 type Change = { kind: "project.updated" | "memory.updated" | "repository.updated"; projectId?: string; memoryId?: string; repositoryId?: string; sessionId?: string };
 const user: MemoryActor = { kind: "user" };
@@ -106,6 +106,23 @@ export class ProjectStore {
           progress INTEGER NOT NULL, note TEXT NOT NULL, actor TEXT NOT NULL, created_at INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_task_status_history_task ON task_status_history(task_id, created_at);
+        CREATE TABLE IF NOT EXISTS task_executions (
+          id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), project_id TEXT NOT NULL REFERENCES assistant_projects(id),
+          attempt INTEGER NOT NULL, runner TEXT NOT NULL, model TEXT NOT NULL, reasoning_effort TEXT NOT NULL, environment TEXT NOT NULL,
+          status TEXT NOT NULL, run_id TEXT, session_id TEXT, snapshot_id TEXT, branch TEXT, worktree_path TEXT,
+          lease_owner TEXT NOT NULL, lease_expires_at INTEGER NOT NULL, heartbeat_at INTEGER NOT NULL,
+          started_at INTEGER, finished_at INTEGER, error TEXT, result_summary TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_task_executions_task ON task_executions(task_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_task_executions_status ON task_executions(status);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_task_executions_run ON task_executions(run_id) WHERE run_id IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS resource_locks (
+          id TEXT PRIMARY KEY, project_id TEXT REFERENCES assistant_projects(id), key TEXT NOT NULL UNIQUE,
+          holder_execution_id TEXT NOT NULL REFERENCES task_executions(id), acquired_at INTEGER NOT NULL, expires_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS task_system_config (
+          key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL
+        );
       `);
       // Migration 1 -> 2: project knowledge fields. Additive columns with defaults so existing rows survive.
       this.addColumn("assistant_projects", "description", "TEXT NOT NULL DEFAULT ''");
