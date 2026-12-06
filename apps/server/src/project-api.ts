@@ -36,6 +36,15 @@ export function createProjectRouter(store: ProjectStore, callbacks: { sessionExi
   router.delete("/projects/:projectId/memory/:memoryId", route(req => ({ item: store.removeMemory(req.params.projectId, req.params.memoryId, req.body) })));
   router.get("/projects/:projectId/memory/:memoryId/history", route(req => ({ history: store.history(req.params.projectId, req.params.memoryId, Number(req.query.limit) || 100, Number(req.query.offset) || 0) })));
   router.post("/projects/:projectId/memory/:memoryId/undo", route(req => ({ item: store.undoMemory(req.params.projectId, req.params.memoryId, req.body) })));
+  router.get("/projects/:projectId/repositories", route(req => ({ repositories: store.listRepositories(req.params.projectId, { includeDeleted: req.query.includeDeleted === "1" }) })));
+  router.post("/projects/:projectId/repositories", route(req => ({ repository: store.createRepository(req.params.projectId, req.body) })));
+  router.get("/projects/:projectId/repositories/:repositoryId", route(req => ({ repository: store.getRepository(req.params.projectId, req.params.repositoryId) })));
+  router.patch("/projects/:projectId/repositories/:repositoryId", route(req => ({ repository: store.updateRepository(req.params.projectId, req.params.repositoryId, req.body) })));
+  router.delete("/projects/:projectId/repositories/:repositoryId", route(req => ({ repository: store.removeRepository(req.params.projectId, req.params.repositoryId, req.body) })));
+  router.get("/projects/:projectId/export", route(req => {
+    const format = req.query.format === "markdown" || req.query.format === "json" ? req.query.format : "both";
+    return store.exportProject(req.params.projectId, format);
+  }));
   router.get("/runs/:runId/project-context", route(req => ({ context: store.runContext(req.params.runId) })));
   return router;
 }

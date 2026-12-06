@@ -30,6 +30,59 @@ test("projects validate names, preserve instructions, reject duplicates and conc
   } finally { store.close(); }
 });
 
+test("projects carry knowledge fields with safe defaults and preserve them across updates", () => {
+  const store = new ProjectStore(":memory:");
+  try {
+    const bare = create(store);
+    assert.equal(bare.description, ""); assert.equal(bare.architecture, "");
+    assert.equal(bare.infrastructure, ""); assert.equal(bare.defaultBranch, "main");
+    assert.equal(bare.repositoryCount, 0);
+    const rich = store.createProject({ name: "Rich", description: "Platform", instructions: "ship it",
+      architecture: "monorepo", infrastructure: "k8s", defaultBranch: "develop", allowAgentMemory: true });
+    assert.equal(rich.architecture, "monorepo"); assert.equal(rich.defaultBranch, "develop");
+    const updated = store.updateProject(rich.id, { ...rich, infrastructure: "k8s + redis", expectedRevision: 1 });
+    assert.equal(updated.infrastructure, "k8s + redis"); assert.equal(updated.revision, 2);
+    assert.equal(store.getProject(rich.id).architecture, "monorepo");
+  } finally { store.close(); }
+});
+
+test("repositories support multi-repo CRUD, single primary, optimistic locking, and soft delete", () => {
+  const store = new ProjectStore(":memory:");
+  try {
+    const project = create(store);
+    const api = store.createRepository(project.id, { name: "api", gitUrl: "git@h:api.git", desktopPath: "/d/api", cloudPath: "/c/api", defaultBranch: "main", isPrimary: true });
+    assert.equal(api.isPrimary, true); assert.equal(api.revision, 1);
+    const web = store.createRepository(project.id, { name: "web", isPrimary: true });
+    assert.equal(web.isPrimary, true);
+    assert.equal(store.getRepository(project.id, api.id).isPrimary, false, "only one primary at a time");
+    assert.equal(store.getProject(project.id).repositoryCount, 2);
+    assert.throws(() => store.updateRepository(project.id, web.id, { ...web, name: "web2", expectedRevision: 99 }), status(409));
+    const renamed = store.updateRepository(project.id, web.id, { ...web, name: "web2", expectedRevision: web.revision });
+    assert.equal(renamed.name, "web2");
+    store.removeRepository(project.id, renamed.id, { expectedRevision: renamed.revision });
+    assert.equal(store.listRepositories(project.id).length, 1);
+    assert.equal(store.listRepositories(project.id, { includeDeleted: true }).length, 2);
+    assert.throws(() => store.getRepository(create(store, "Other").id, api.id), status(404));
+  } finally { store.close(); }
+});
+
+test("project export renders the knowledge folder as JSON and Markdown", () => {
+  const store = new ProjectStore(":memory:");
+  try {
+    const project = store.createProject({ name: "Exporter", description: "A demo", instructions: "do work", architecture: "layered", infrastructure: "docker", allowAgentMemory: true });
+    store.createRepository(project.id, { name: "core", gitUrl: "git@h:core.git", isPrimary: true });
+    store.addMemory(project.id, memory());
+    const both = store.exportProject(project.id, "both");
+    assert.ok(both.json && both.markdown);
+    assert.equal((both.json!.project as { name: string }).name, "Exporter");
+    assert.ok(both.markdown!.includes("# Exporter"));
+    assert.ok(both.markdown!.includes("## Architecture"));
+    assert.ok(both.markdown!.includes("core (primary)"));
+    assert.equal(store.exportProject(project.id, "json").markdown, undefined);
+    assert.equal(store.exportProject(project.id, "markdown").json, undefined);
+  } finally { store.close(); }
+});
+
 test("memory changes have immutable history, reversible removal, restore, and creation undo", () => {
   const store = new ProjectStore(":memory:");
   try {

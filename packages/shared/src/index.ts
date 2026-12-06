@@ -617,6 +617,7 @@ export type ApiResponse<T> =
 export const sseEventKinds = [
   "project.updated",
   "memory.updated",
+  "repository.updated",
   "run.started",
   "run.stdout",
   "run.stderr",

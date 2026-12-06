@@ -1,0 +1,40 @@
+# Luma Task System — Changelog
+
+## Phase 1 — Project knowledge & repositories ✅
+
+**Completed functionality**
+- Extended `assistant_projects` with `description`, `architecture`, `infrastructure`,
+  `default_branch` via an additive `user_version` 1 → 2 migration (existing rows preserved,
+  new columns defaulted). Opening a v1 DB auto-migrates; a newer DB is still rejected.
+- New `project_repositories` table — multiple repositories per project, each with git URL,
+  Desktop path, Cloud path and default branch. CRUD with optimistic `revision` locking,
+  single-primary enforcement (promoting one demotes the rest), and soft delete.
+- Knowledge export: `exportProject(projectId, "markdown" | "json" | "both")` renders the
+  Overview / Instructions / Architecture / Infrastructure / Repositories / Memory folder.
+- REST surface added under the existing project router, plus a new `repository.updated` SSE
+  event kind so clients refresh live.
+
+**Files created / modified**
+- `packages/shared/src/projects.ts` — project schema fields; `repositoryInput/Update/Remove`
+  schemas; `Repository` type; `projectExportFormatSchema`; `repositoryCount` on `Project`.
+- `packages/shared/src/index.ts` — `repository.updated` added to `sseEventKinds`.
+- `apps/server/src/project-store.ts` — `PROJECT_DB_VERSION`, `addColumn()` migration helper,
+  repositories table, extended `projectRow/createProject/updateProject`, repository CRUD,
+  `exportProject()`.
+- `apps/server/src/project-api.ts` — repository routes + `GET /projects/:id/export`.
+- `apps/server/tests/projects.test.ts` — 3 new tests (knowledge fields, repository CRUD,
+  export).
+- `docs/luma-task-system/IMPLEMENTATION_PLAN.md`, `CHANGELOG.md` — new.
+
+**Technical decisions** — D1 (single DB, additive migrations) applied; repositories live in
+`projects.sqlite` for FK integrity to `assistant_projects`. Project UI surfaces deferred to
+Phase 13 to avoid building task UI twice.
+
+**Test results** — `apps/server/tests/projects.test.ts`: 14/14 pass (11 pre-existing + 3 new).
+Full `npm run typecheck`: all 5 packages clean. `npm run build`: exit 0. Manual migration check:
+a synthesized v1 DB with an existing project migrated to v2 with the row and its revision
+preserved and new fields defaulted.
+
+**Known issues / remaining work** — No web UI yet for the new fields/repositories (Phase 13).
+Export currently covers knowledge that exists today; it will grow to include specs, tasks,
+backlog, logs, decisions and deployments as those tables land in Phases 2, 10, 11, 12.

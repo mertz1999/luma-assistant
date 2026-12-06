@@ -4,14 +4,17 @@ import { randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
 import {
   projectInputSchema, projectUpdateSchema, memoryInputSchema, memoryUpdateSchema, memoryRemoveSchema, memoryUndoSchema,
-  type Project, type MemoryItem, type MemoryRevision, type MemoryActor, type ProjectRunContext,
+  repositoryInputSchema, repositoryUpdateSchema, repositoryRemoveSchema,
+  type Project, type Repository, type MemoryItem, type MemoryRevision, type MemoryActor, type ProjectRunContext,
 } from "@luma/shared";
 
 export class ProjectError extends Error {
   constructor(message: string, public status = 400) { super(message); }
 }
+// Current schema version of data/projects.sqlite. Bump when adding a migration below.
+const PROJECT_DB_VERSION = 2;
 type Binding = { id: string; projectId: string | null };
-type Change = { kind: "project.updated" | "memory.updated"; projectId?: string; memoryId?: string; sessionId?: string };
+type Change = { kind: "project.updated" | "memory.updated" | "repository.updated"; projectId?: string; memoryId?: string; repositoryId?: string; sessionId?: string };
 const user: MemoryActor = { kind: "user" };
 
 export class ProjectStore {
@@ -27,7 +30,7 @@ export class ProjectStore {
     this.db.pragma("journal_mode = WAL");
     this.db.pragma("busy_timeout = 5000");
     const version = this.db.pragma("user_version", { simple: true }) as number;
-    if (version > 1) throw new Error("Project database was created by a newer Luma version.");
+    if (version > PROJECT_DB_VERSION) throw new Error("Project database was created by a newer Luma version.");
     this.db.transaction(() => {
       this.db.exec(`
         CREATE TABLE IF NOT EXISTS assistant_projects (
@@ -59,17 +62,36 @@ export class ProjectStore {
           run_id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES assistant_projects(id), session_id TEXT NOT NULL REFERENCES project_sessions(id),
           instructions_revision INTEGER NOT NULL, memories TEXT NOT NULL, created_at INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS project_repositories (
+          id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES assistant_projects(id),
+          name TEXT NOT NULL, git_url TEXT NOT NULL, desktop_path TEXT NOT NULL, cloud_path TEXT NOT NULL,
+          default_branch TEXT NOT NULL, is_primary INTEGER NOT NULL, revision INTEGER NOT NULL,
+          created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_project_repositories_project ON project_repositories(project_id, deleted_at);
       `);
-      this.db.pragma("user_version = 1");
+      // Migration 1 -> 2: project knowledge fields. Additive columns with defaults so existing rows survive.
+      this.addColumn("assistant_projects", "description", "TEXT NOT NULL DEFAULT ''");
+      this.addColumn("assistant_projects", "architecture", "TEXT NOT NULL DEFAULT ''");
+      this.addColumn("assistant_projects", "infrastructure", "TEXT NOT NULL DEFAULT ''");
+      this.addColumn("assistant_projects", "default_branch", "TEXT NOT NULL DEFAULT 'main'");
+      this.db.pragma(`user_version = ${PROJECT_DB_VERSION}`);
     }).immediate();
+  }
+
+  private addColumn(table: string, column: string, definition: string): void {
+    const columns = this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    if (!columns.some(entry => entry.name === column)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
   }
 
   close(): void { this.db.close(); }
 
   private projectRow(id: string): Project {
-    const row = this.db.prepare(`SELECT id, name, instructions, allow_agent_memory AS allowAgentMemory, revision, created_at AS createdAt, updated_at AS updatedAt,
+    const row = this.db.prepare(`SELECT id, name, description, instructions, architecture, infrastructure, default_branch AS defaultBranch,
+      allow_agent_memory AS allowAgentMemory, revision, created_at AS createdAt, updated_at AS updatedAt,
       (SELECT COUNT(*) FROM project_sessions s WHERE s.project_id = p.id) AS sessionCount,
-      (SELECT COUNT(*) FROM project_memory m WHERE m.project_id = p.id AND m.deleted_at IS NULL) AS memoryCount
+      (SELECT COUNT(*) FROM project_memory m WHERE m.project_id = p.id AND m.deleted_at IS NULL) AS memoryCount,
+      (SELECT COUNT(*) FROM project_repositories r WHERE r.project_id = p.id AND r.deleted_at IS NULL) AS repositoryCount
       FROM assistant_projects p WHERE id = ?`).get(id) as Project | undefined;
     if (!row) throw new ProjectError("Project not found.", 404);
     return { ...row, allowAgentMemory: Boolean(row.allowAgentMemory) };
@@ -84,7 +106,10 @@ export class ProjectStore {
     const data = projectInputSchema.parse(input);
     const id = randomUUID(), now = Date.now();
     try {
-      this.db.prepare("INSERT INTO assistant_projects VALUES (?, ?, ?, ?, 1, ?, ?)").run(id, data.name, data.instructions, Number(data.allowAgentMemory), now, now);
+      this.db.prepare(`INSERT INTO assistant_projects
+        (id, name, description, instructions, architecture, infrastructure, default_branch, allow_agent_memory, revision, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`)
+        .run(id, data.name, data.description, data.instructions, data.architecture, data.infrastructure, data.defaultBranch, Number(data.allowAgentMemory), now, now);
     } catch (error) {
       if ((error as { code?: string }).code?.startsWith("SQLITE_CONSTRAINT")) throw new ProjectError("A project with this name already exists.", 409);
       throw error;
@@ -97,8 +122,9 @@ export class ProjectStore {
     const data = projectUpdateSchema.parse(input);
     this.projectRow(id);
     try {
-      const updated = this.db.prepare(`UPDATE assistant_projects SET name = ?, instructions = ?, allow_agent_memory = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND revision = ?`)
-        .run(data.name, data.instructions, Number(data.allowAgentMemory), Date.now(), id, data.expectedRevision);
+      const updated = this.db.prepare(`UPDATE assistant_projects SET name = ?, description = ?, instructions = ?, architecture = ?, infrastructure = ?,
+        default_branch = ?, allow_agent_memory = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND revision = ?`)
+        .run(data.name, data.description, data.instructions, data.architecture, data.infrastructure, data.defaultBranch, Number(data.allowAgentMemory), Date.now(), id, data.expectedRevision);
       if (!updated.changes) throw new ProjectError("Project changed in another session. Refresh before saving.", 409);
     } catch (error) {
       if ((error as { code?: string }).code?.startsWith("SQLITE_CONSTRAINT")) throw new ProjectError("A project with this name already exists.", 409);
@@ -284,5 +310,119 @@ export class ProjectStore {
   runContext(runId: string): ProjectRunContext | null {
     const row = this.db.prepare("SELECT * FROM project_run_contexts WHERE run_id = ?").get(runId) as Record<string, any> | undefined;
     return row ? { runId: row.run_id, projectId: row.project_id, sessionId: row.session_id, instructionsRevision: row.instructions_revision, memories: JSON.parse(row.memories), createdAt: row.created_at } : null;
+  }
+
+  // --- Repositories -----------------------------------------------------------------------
+  private repositoryRow(projectId: string, id: string): Repository {
+    const row = this.db.prepare(`SELECT id, project_id AS projectId, name, git_url AS gitUrl, desktop_path AS desktopPath, cloud_path AS cloudPath,
+      default_branch AS defaultBranch, is_primary AS isPrimary, revision, created_at AS createdAt, updated_at AS updatedAt, deleted_at AS deletedAt
+      FROM project_repositories WHERE project_id = ? AND id = ?`).get(projectId, id) as (Omit<Repository, "isPrimary"> & { isPrimary: number }) | undefined;
+    if (!row) throw new ProjectError("Repository not found in this project.", 404);
+    return { ...row, isPrimary: Boolean(row.isPrimary) };
+  }
+  getRepository(projectId: string, id: string): Repository { this.projectRow(projectId); return this.repositoryRow(projectId, id); }
+
+  listRepositories(projectId: string, options: { includeDeleted?: boolean } = {}): Repository[] {
+    this.projectRow(projectId);
+    const rows = this.db.prepare(`SELECT id FROM project_repositories WHERE project_id = ? ${options.includeDeleted ? "" : "AND deleted_at IS NULL"}
+      ORDER BY is_primary DESC, created_at ASC, id`).all(projectId) as Array<{ id: string }>;
+    return rows.map(row => this.repositoryRow(projectId, row.id));
+  }
+
+  createRepository(projectId: string, input: unknown): Repository {
+    const data = repositoryInputSchema.parse(input);
+    this.projectRow(projectId);
+    const id = randomUUID(), now = Date.now();
+    const item = this.db.transaction(() => {
+      if (data.isPrimary) this.db.prepare("UPDATE project_repositories SET is_primary = 0, revision = revision + 1, updated_at = ? WHERE project_id = ? AND is_primary = 1 AND deleted_at IS NULL").run(now, projectId);
+      this.db.prepare(`INSERT INTO project_repositories (id, project_id, name, git_url, desktop_path, cloud_path, default_branch, is_primary, revision, created_at, updated_at, deleted_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, NULL)`)
+        .run(id, projectId, data.name, data.gitUrl, data.desktopPath, data.cloudPath, data.defaultBranch, Number(data.isPrimary), now, now);
+      this.db.prepare("UPDATE assistant_projects SET updated_at = ? WHERE id = ?").run(now, projectId);
+      return this.repositoryRow(projectId, id);
+    }).immediate();
+    this.notify({ kind: "repository.updated", projectId, repositoryId: id });
+    return item;
+  }
+
+  updateRepository(projectId: string, id: string, input: unknown): Repository {
+    const data = repositoryUpdateSchema.parse(input);
+    this.projectRow(projectId);
+    const item = this.db.transaction(() => {
+      const before = this.repositoryRow(projectId, id);
+      if (before.deletedAt !== null) throw new ProjectError("Restore this repository before editing it.", 409);
+      const now = Date.now();
+      if (data.isPrimary) this.db.prepare("UPDATE project_repositories SET is_primary = 0, revision = revision + 1, updated_at = ? WHERE project_id = ? AND id != ? AND is_primary = 1 AND deleted_at IS NULL").run(now, projectId, id);
+      const updated = this.db.prepare(`UPDATE project_repositories SET name = ?, git_url = ?, desktop_path = ?, cloud_path = ?, default_branch = ?, is_primary = ?,
+        revision = revision + 1, updated_at = ? WHERE project_id = ? AND id = ? AND revision = ?`)
+        .run(data.name, data.gitUrl, data.desktopPath, data.cloudPath, data.defaultBranch, Number(data.isPrimary), now, projectId, id, data.expectedRevision);
+      if (!updated.changes) throw new ProjectError("Repository changed in another session. Refresh before saving.", 409);
+      this.db.prepare("UPDATE assistant_projects SET updated_at = ? WHERE id = ?").run(now, projectId);
+      return this.repositoryRow(projectId, id);
+    }).immediate();
+    this.notify({ kind: "repository.updated", projectId, repositoryId: id });
+    return item;
+  }
+
+  removeRepository(projectId: string, id: string, input: unknown): Repository {
+    const data = repositoryRemoveSchema.parse(input);
+    this.projectRow(projectId);
+    const item = this.db.transaction(() => {
+      const before = this.repositoryRow(projectId, id);
+      if (before.deletedAt !== null) throw new ProjectError("Repository has already been removed.", 409);
+      const now = Date.now();
+      const updated = this.db.prepare("UPDATE project_repositories SET is_primary = 0, deleted_at = ?, revision = revision + 1, updated_at = ? WHERE project_id = ? AND id = ? AND revision = ?")
+        .run(now, now, projectId, id, data.expectedRevision);
+      if (!updated.changes) throw new ProjectError("Repository changed in another session. Refresh before saving.", 409);
+      this.db.prepare("UPDATE assistant_projects SET updated_at = ? WHERE id = ?").run(now, projectId);
+      return this.repositoryRow(projectId, id);
+    }).immediate();
+    this.notify({ kind: "repository.updated", projectId, repositoryId: id });
+    return item;
+  }
+
+  // --- Knowledge export -------------------------------------------------------------------
+  // Renders the project's knowledge folder (Overview / Instructions / Architecture /
+  // Infrastructure / Repositories / Memory) as structured JSON and/or Markdown. Later phases
+  // extend the payload with Specifications, Tasks, Backlog, Technical Logs, Decisions and
+  // Deployments as those tables arrive.
+  exportProject(projectId: string, format: "markdown" | "json" | "both" = "both"): { format: string; json?: Record<string, unknown>; markdown?: string } {
+    const project = this.projectRow(projectId);
+    const repositories = this.listRepositories(projectId);
+    const memory = this.listMemory(projectId, { limit: 200 });
+    const json: Record<string, unknown> = {
+      exportedAt: Date.now(),
+      project: {
+        id: project.id, name: project.name, description: project.description, defaultBranch: project.defaultBranch,
+        revision: project.revision, createdAt: project.createdAt, updatedAt: project.updatedAt,
+      },
+      overview: project.description,
+      instructions: project.instructions,
+      architecture: project.architecture,
+      infrastructure: project.infrastructure,
+      repositories: repositories.map(({ id, name, gitUrl, desktopPath, cloudPath, defaultBranch, isPrimary }) => ({ id, name, gitUrl, desktopPath, cloudPath, defaultBranch, isPrimary })),
+      memory: memory.map(({ id, title, category, content, revision }) => ({ id, title, category, content, revision })),
+    };
+    const result: { format: string; json?: Record<string, unknown>; markdown?: string } = { format };
+    if (format === "json" || format === "both") result.json = json;
+    if (format === "markdown" || format === "both") {
+      const section = (title: string, body: string) => `## ${title}\n\n${body.trim() || "_None recorded._"}\n`;
+      const repoBlock = repositories.length
+        ? repositories.map(repo => `### ${repo.name}${repo.isPrimary ? " (primary)" : ""}\n\n- Git URL: ${repo.gitUrl || "_unset_"}\n- Default branch: ${repo.defaultBranch}\n- Desktop path: ${repo.desktopPath || "_unset_"}\n- Cloud path: ${repo.cloudPath || "_unset_"}`).join("\n\n")
+        : "_No repositories registered._";
+      const memoryBlock = memory.length
+        ? memory.map(item => `- **${item.title}** _(${item.category})_ — ${item.content.replace(/\s+/g, " ").slice(0, 280)}`).join("\n")
+        : "_No memory recorded._";
+      result.markdown = [
+        `# ${project.name}`,
+        section("Overview", project.description),
+        section("Instructions", project.instructions),
+        section("Architecture", project.architecture),
+        section("Infrastructure", project.infrastructure),
+        `## Repositories\n\n${repoBlock}\n`,
+        `## Memory\n\n${memoryBlock}\n`,
+      ].join("\n");
+    }
+    return result;
   }
 }

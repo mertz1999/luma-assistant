@@ -2,11 +2,31 @@ import { z } from "zod";
 
 export const projectInputSchema = z.object({
   name: z.string().trim().min(1).max(100),
+  description: z.string().max(2000).default(""),
   instructions: z.string().max(12000).default(""),
+  architecture: z.string().max(20000).default(""),
+  infrastructure: z.string().max(20000).default(""),
+  defaultBranch: z.string().trim().max(200).default("main"),
   allowAgentMemory: z.boolean().default(true),
 });
 export const projectUpdateSchema = projectInputSchema.extend({ expectedRevision: z.number().int().positive() });
-export type Project = z.infer<typeof projectInputSchema> & { id: string; revision: number; createdAt: number; updatedAt: number; sessionCount: number; memoryCount: number };
+export type Project = z.infer<typeof projectInputSchema> & { id: string; revision: number; createdAt: number; updatedAt: number; sessionCount: number; memoryCount: number; repositoryCount: number };
+
+// A project may hold multiple repositories; each records its git URL plus the Desktop and
+// Cloud checkout paths so autonomous workers know where to operate in each environment.
+export const repositoryInputSchema = z.object({
+  name: z.string().trim().min(1).max(100),
+  gitUrl: z.string().trim().max(500).default(""),
+  desktopPath: z.string().trim().max(1000).default(""),
+  cloudPath: z.string().trim().max(1000).default(""),
+  defaultBranch: z.string().trim().max(200).default("main"),
+  isPrimary: z.boolean().default(false),
+});
+export const repositoryUpdateSchema = repositoryInputSchema.extend({ expectedRevision: z.number().int().positive() });
+export const repositoryRemoveSchema = z.object({ expectedRevision: z.number().int().positive() });
+export type Repository = z.infer<typeof repositoryInputSchema> & { id: string; projectId: string; revision: number; createdAt: number; updatedAt: number; deletedAt: number | null };
+
+export const projectExportFormatSchema = z.enum(["markdown", "json", "both"]).default("both");
 export const memoryCategorySchema = z.enum(["fact", "decision", "preference", "lesson"]);
 export const memoryInputSchema = z.object({
   title: z.string().trim().min(1).max(160),

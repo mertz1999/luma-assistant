@@ -1,0 +1,128 @@
+# Luma Task System — Implementation Plan
+
+Extends the existing Luma Assistant into an autonomous AI development-management platform:
+the user defines specifications, projects, priorities and schedules; Claude Code and Codex
+execute tasks, manage their own statuses, maintain project knowledge, document technical
+changes and report results; Luma owns orchestration, synchronization, security, scheduling,
+resource allocation and visibility.
+
+Status legend: `[ ]` not started · `[~]` in progress · `[x]` complete & verified.
+
+---
+
+## Grounding: what already exists (reuse, do not duplicate)
+
+Mapped from the current repository (branch `feature/luma-task-system`, forked off
+`codex/cloud-memory-stability-20261205`):
+
+| Concern | Existing implementation | Reuse strategy |
+| --- | --- | --- |
+| Projects + memory | `apps/server/src/project-store.ts` (`ProjectStore`, raw `better-sqlite3` on `data/projects.sqlite`), schemas in `packages/shared/src/projects.ts`, routes in `apps/server/src/project-api.ts` | Extend `ProjectStore` and co-locate new tables in the same DB for FK integrity. |
+| Memory MCP + run-scoped auth | `apps/server/src/memory-runtime.ts` (`MemoryRuntime`: issues per-run bearer token, server-enforced scope, idempotency via `once()`), `runner-memory.ts` | Clone the pattern for a new `TaskRuntime` + `luma-tasks` MCP. |
+| Runners | `apps/server/src/index.ts` `RunManager` (claude/codex/cursor spawn, model/effort, `--resume`, MCP config injection) | Orchestrator starts normal runs through `RunManager`; never a parallel runner stack. |
+| Scheduler | `index.ts` `AgentScheduleManager` (timer, capacity checks, run-lifecycle linking, `data/agent-schedules.json`) | Generalize into the task orchestrator loop. |
+| Realtime | `/api/events` SSE, `broadcastSse()`, `projectStore.onChange` | Emit new `task.*` / `worker.*` / `sync.*` events on the same bus. |
+| Cloud / multi-device | `cloud-sessions.ts` (JWT), `remote-relay.ts` (device pairing + WebSocket). No data sync/conflict layer yet. | Build Phase 9 sync on top of the relay + a new append-only change log. |
+| Web UI | `apps/web/src/App.tsx` (SPA, Zustand `useUiStore`, TanStack Query, Tailwind tokens in `index.css`), `components/ui/*` | New sidebar sections + pages following the same stack. |
+| Notifications | `session-telegram-bridge.*`, `apps/telegram-mcp` | Reuse the send path; add in-app notifications table. |
+| MCP registration | `scripts/ensure-*-mcp.cjs` (`claude mcp add --scope user`, `codex mcp add`), managed-skill markers in `index.ts` | New `scripts/ensure-tasks-mcp.cjs` + managed install of the skill. |
+
+### Key technical decisions (ADR-style; see `docs/luma-task-system/DECISIONS` once seeded)
+
+- **D1 — Single database.** All task-system tables live in `data/projects.sqlite`, managed by
+  `ProjectStore` (and a cooperating `TaskStore` sharing the same `Database` handle). Rationale:
+  SQLite cannot enforce cross-file FKs; tasks/specs/logs all reference `assistant_projects`.
+  Schema evolves via additive migrations keyed on `PRAGMA user_version` (1 → 2 → …).
+- **D2 — Run-scoped auth reuse.** The `luma-tasks` MCP authenticates with the same per-run
+  bearer-token model as memory; identity (project/task/session/run/execution) is derived
+  server-side and the model may never supply those IDs. (Mirrors the memory `invoke()` guard.)
+- **D3 — Orchestrator over RunManager.** Autonomous execution extends the scheduler loop and
+  calls the existing `RunManager.startRun`; the orchestrator owns leasing/queueing only.
+- **D4 — Three independent status axes.** `execution_status`, `review_status`,
+  `deployment_status` are stored separately so a task can be COMPLETED but not DEPLOYED, etc.
+- **D5 — Sync = append-only change log + revisioned LWW, spec edits never silently merged.**
+- **D6 — Worktree isolation for parallel repo work; worktrees are not a security boundary.**
+  Sensitive operations are gated by backend tools + runner permission, not by the worktree.
+
+---
+
+## Phases & checklist
+
+### Phase 1 — Project knowledge & repositories  `[~]`
+- [x] Extend `assistant_projects` with `description`, `architecture`, `infrastructure`, `default_branch` (additive migration, user_version→2).
+- [x] `project_repositories` table (multi-repo per project) + CRUD with optimistic revisions, single-primary enforcement, soft delete.
+- [x] Extend shared Zod schemas/types (`projectInputSchema`, `Repository`).
+- [x] REST routes for repositories + knowledge export.
+- [x] Markdown + JSON export of the project knowledge folder.
+- [x] Unit tests (new fields, repository CRUD, export) + typecheck/build green.
+- [ ] Web UI surfaces (deferred to Phase 13 to avoid duplicate UI work).
+
+### Phase 2 — Task management  `[ ]`
+- [ ] Tables: `tasks`, `task_dependencies`, `specification_revisions`, `task_spec_snapshots`.
+- [ ] Full task fields, P0–P4 priority, manual ordering, search/filter, duplicate/archive/cancel.
+- [ ] Spec revision history + snapshot-on-execution.
+
+### Phase 3 — AI-managed lifecycle  `[ ]`
+- [ ] 16-state machine + validated transitions + `task_status_history` (immutable).
+- [ ] Separate execution/review/deployment status; permission enforcement; no self-approval.
+
+### Phase 4 — Scheduler & orchestrator  `[ ]`
+- [ ] Config (working hours/days/tz, concurrency caps, worker pools, retries, reserved capacity).
+- [ ] Eligible-task selection → atomic lease → workspace prep → run → monitor → release.
+- [ ] Leases, heartbeats, restart recovery; pause/stop/emergency-stop; sequential + parallel.
+
+### Phase 5 — Claude/Codex integration  `[ ]`
+- [ ] Execution modes (implement/review/cross-review/research/auto-select), per scope config.
+- [ ] Every execution ↔ a real Luma session; attempts recorded separately.
+- [ ] Git worktree + branch isolation; resource locks for shared infra.
+
+### Phase 6 — `luma-tasks` MCP  `[ ]`
+- [ ] New `apps/tasks-mcp` + `TaskRuntime`; project/task/knowledge/execution tools.
+- [ ] Validation, project-scoping, run-scoped auth, idempotency, audit history.
+
+### Phase 7 — `luma-task-management` skill  `[ ]`
+- [ ] `skills/luma-task-management/SKILL.md` lifecycle playbook; evidence-required reporting.
+
+### Phase 8 — Auto MCP & skill install  `[ ]`
+- [ ] `scripts/ensure-tasks-mcp.cjs` (Claude+Codex, Desktop+Cloud); managed skill install.
+- [ ] Health checks, versioning, repair/refresh, safe when a runner is absent; settings page.
+
+### Phase 9 — Desktop⇄Cloud sync  `[ ]`
+- [ ] Global IDs, revisions, `sync_events` append-only log, `sync_devices`, `sync_conflicts`.
+- [ ] Incremental + offline + backoff + deletion sync; conflict detection/preservation.
+- [ ] Central execution coordination (no double-claim across Desktop/Cloud); sync states UI.
+
+### Phase 10 — Technical logs & decisions  `[ ]`
+- [ ] `technical_logs` (append-only) + `architecture_decisions`; auto-captured command evidence.
+
+### Phase 11 — Backlog  `[ ]`
+- [ ] `backlog_items`; user + AI add; convert to task spec.
+
+### Phase 12 — Review & deployment  `[ ]`
+- [ ] `approvals` + Review Center; deployment config/records; approval bound to task revision.
+
+### Phase 13 — UI  `[ ]`
+- [ ] Dashboard, Tasks (table/kanban/project/priority/calendar), Backlog, Scheduler,
+      Active Workers, Review Center, Technical Logs, Deployments, Sync Settings; SSE live.
+
+### Phase 14 — Notifications  `[ ]`
+- [ ] `notifications` table; Telegram + in-app; dedupe; daily summaries.
+
+### Phase 15 — DB & backend  `[ ]`
+- [ ] Finalize all tables, indexes, transactional updates, migrations, backups, recovery.
+
+### Phase 16 — Security & reliability  `[ ]`
+- [ ] Scoped permissions, restricted autonomous env, locks, secret redaction, approval
+      enforcement, timeouts/retries, emergency stop, restart recovery, stale-worker protection.
+
+### Phase 17 — Testing  `[ ]`
+- [ ] Unit/integration/e2e per acceptance list; simulated runners; real-runner smoke; full build.
+
+### Phase 18 — Docs & delivery  `[ ]`
+- [ ] Complete `docs/luma-task-system/*`; update README; per-phase + final reports.
+
+---
+
+## Per-phase completion record
+Each completed phase appends to `CHANGELOG.md`: completed functionality, files changed,
+decisions, test results, known issues, remaining work.
