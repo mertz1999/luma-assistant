@@ -12,7 +12,7 @@ export class ProjectError extends Error {
   constructor(message: string, public status = 400) { super(message); }
 }
 // Current schema version of data/projects.sqlite. Bump when adding a migration below.
-const PROJECT_DB_VERSION = 2;
+const PROJECT_DB_VERSION = 3;
 type Binding = { id: string; projectId: string | null };
 type Change = { kind: "project.updated" | "memory.updated" | "repository.updated"; projectId?: string; memoryId?: string; repositoryId?: string; sessionId?: string };
 const user: MemoryActor = { kind: "user" };
@@ -69,6 +69,37 @@ export class ProjectStore {
           created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER
         );
         CREATE INDEX IF NOT EXISTS idx_project_repositories_project ON project_repositories(project_id, deleted_at);
+        CREATE TABLE IF NOT EXISTS tasks (
+          id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES assistant_projects(id), repository_id TEXT REFERENCES project_repositories(id),
+          seq INTEGER NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL, spec TEXT NOT NULL, acceptance_criteria TEXT NOT NULL,
+          priority TEXT NOT NULL, status TEXT NOT NULL, review_status TEXT NOT NULL, deployment_status TEXT NOT NULL,
+          assigned_runner TEXT NOT NULL, model TEXT NOT NULL, reasoning_effort TEXT NOT NULL, execution_environment TEXT NOT NULL,
+          scheduled_start_at INTEGER, deadline_at INTEGER, max_execution_ms INTEGER, max_attempts INTEGER NOT NULL,
+          requires_human_review INTEGER NOT NULL, requires_deployment INTEGER NOT NULL, progress INTEGER NOT NULL, blocker TEXT,
+          git_branch TEXT, pull_request TEXT, order_key REAL NOT NULL, spec_revision INTEGER NOT NULL, active_snapshot_id TEXT,
+          archived_at INTEGER, cancelled_at INTEGER, revision INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id, archived_at, order_key);
+        CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(project_id, status);
+        CREATE TABLE IF NOT EXISTS task_dependencies (
+          task_id TEXT NOT NULL REFERENCES tasks(id), depends_on_task_id TEXT NOT NULL REFERENCES tasks(id),
+          PRIMARY KEY (task_id, depends_on_task_id)
+        );
+        CREATE TABLE IF NOT EXISTS task_spec_revisions (
+          id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), project_id TEXT NOT NULL REFERENCES assistant_projects(id),
+          revision INTEGER NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL, spec TEXT NOT NULL, acceptance_criteria TEXT NOT NULL,
+          priority TEXT NOT NULL, reason TEXT NOT NULL, actor TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE(task_id, revision)
+        );
+        CREATE TABLE IF NOT EXISTS task_spec_snapshots (
+          id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), project_id TEXT NOT NULL REFERENCES assistant_projects(id),
+          spec_revision INTEGER NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL, spec TEXT NOT NULL, acceptance_criteria TEXT NOT NULL,
+          priority TEXT NOT NULL, created_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS task_comments (
+          id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), project_id TEXT NOT NULL REFERENCES assistant_projects(id),
+          author_kind TEXT NOT NULL, session_id TEXT, run_id TEXT, body TEXT NOT NULL, created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_task_comments_task ON task_comments(task_id, created_at);
       `);
       // Migration 1 -> 2: project knowledge fields. Additive columns with defaults so existing rows survive.
       this.addColumn("assistant_projects", "description", "TEXT NOT NULL DEFAULT ''");

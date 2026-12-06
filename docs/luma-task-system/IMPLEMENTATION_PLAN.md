@@ -57,10 +57,13 @@ Mapped from the current repository (branch `feature/luma-task-system`, forked of
 - [x] Unit tests (new fields, repository CRUD, export) + typecheck/build green.
 - [ ] Web UI surfaces (deferred to Phase 13 to avoid duplicate UI work).
 
-### Phase 2 — Task management  `[ ]`
-- [ ] Tables: `tasks`, `task_dependencies`, `specification_revisions`, `task_spec_snapshots`.
-- [ ] Full task fields, P0–P4 priority, manual ordering, search/filter, duplicate/archive/cancel.
-- [ ] Spec revision history + snapshot-on-execution.
+### Phase 2 — Task management  `[~]`
+- [x] Tables: `tasks`, `task_dependencies`, `task_spec_revisions`, `task_spec_snapshots`, `task_comments` (user_version → 3).
+- [x] Full task fields, P0–P4 priority, 16-state `status` + separate review/deployment axes.
+- [x] Manual ordering (fractional keys), search/filter, duplicate/archive/cancel.
+- [x] Dependency graph with self/cycle rejection; spec revision history; snapshot-on-execution.
+- [x] REST router (`task-api.ts`), wired store + SSE `task.updated`; 6 tests pass.
+- [ ] Web UI (Phase 13). Validated status-transition machine + history (Phase 3).
 
 ### Phase 3 — AI-managed lifecycle  `[ ]`
 - [ ] 16-state machine + validated transitions + `task_status_history` (immutable).

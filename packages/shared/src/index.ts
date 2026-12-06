@@ -1,5 +1,6 @@
 import { z } from "zod";
 export * from "./projects.js";
+export * from "./tasks.js";
 export * from "./remote.js";
 
 export const runStatusSchema = z.enum(["queued", "running", "completed", "failed", "stopped"]);
@@ -618,6 +619,7 @@ export const sseEventKinds = [
   "project.updated",
   "memory.updated",
   "repository.updated",
+  "task.updated",
   "run.started",
   "run.stdout",
   "run.stderr",

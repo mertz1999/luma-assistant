@@ -1,0 +1,118 @@
+import { z } from "zod";
+
+// Priority levels P0 (critical) .. P4 (future).
+export const taskPrioritySchema = z.enum(["P0", "P1", "P2", "P3", "P4"]);
+export type TaskPriority = z.infer<typeof taskPrioritySchema>;
+
+// The 16-state lifecycle. Transition rules and history are enforced in Phase 3; this is the
+// canonical set of values the status may hold.
+export const taskStatusValues = [
+  "BACKLOG", "READY", "QUEUED", "IN_PROGRESS", "TESTING", "AI_REVIEW", "NEEDS_HUMAN_REVIEW",
+  "CHANGES_REQUESTED", "BLOCKED", "COMPLETED", "DEPLOYING", "DEPLOYED", "FAILED", "PAUSED",
+  "CANCELLED", "ROLLED_BACK",
+] as const;
+export const taskStatusSchema = z.enum(taskStatusValues);
+export type TaskStatus = z.infer<typeof taskStatusSchema>;
+
+// Review and deployment are tracked on their own axes (decision D4) so a task can be, e.g.,
+// COMPLETED but not DEPLOYED, or awaiting review without blocking its deployment record.
+export const reviewStatusSchema = z.enum(["NONE", "REQUESTED", "APPROVED", "CHANGES_REQUESTED", "REJECTED"]);
+export type ReviewStatus = z.infer<typeof reviewStatusSchema>;
+export const deploymentStatusSchema = z.enum(["NONE", "PENDING", "DEPLOYING", "DEPLOYED", "FAILED", "ROLLED_BACK"]);
+export type DeploymentStatus = z.infer<typeof deploymentStatusSchema>;
+
+export const taskRunnerSchema = z.enum(["claude", "codex", "cursor", "auto"]);
+export const taskEnvironmentSchema = z.enum(["desktop", "cloud", "auto"]);
+
+const optionalTimestamp = z.number().int().nonnegative().nullable().optional();
+
+// Human-editable specification + configuration. Lifecycle fields (status, progress, blocker,
+// branch, PR) are mutated by dedicated methods/tools, not this editor payload.
+export const taskInputSchema = z.object({
+  title: z.string().trim().min(1).max(200),
+  description: z.string().max(20000).default(""),
+  spec: z.string().max(100000).default(""),
+  acceptanceCriteria: z.string().max(20000).default(""),
+  priority: taskPrioritySchema.default("P2"),
+  repositoryId: z.string().min(1).nullable().optional(),
+  assignedRunner: taskRunnerSchema.default("auto"),
+  model: z.string().trim().max(60).default(""),
+  reasoningEffort: z.string().trim().max(20).default(""),
+  executionEnvironment: taskEnvironmentSchema.default("auto"),
+  scheduledStartAt: optionalTimestamp,
+  deadlineAt: optionalTimestamp,
+  maxExecutionMs: z.number().int().positive().nullable().optional(),
+  maxAttempts: z.number().int().min(1).max(20).default(3),
+  requiresHumanReview: z.boolean().default(false),
+  requiresDeployment: z.boolean().default(false),
+  dependencies: z.array(z.string().min(1)).max(100).default([]),
+});
+export type TaskInput = z.infer<typeof taskInputSchema>;
+
+export const taskUpdateSchema = taskInputSchema.extend({
+  expectedRevision: z.number().int().positive(),
+  reason: z.string().trim().max(1000).default("Edited task."),
+});
+
+export const taskReorderSchema = z.object({ afterTaskId: z.string().min(1).nullable().default(null) });
+export const taskCommentSchema = z.object({ body: z.string().trim().min(1).max(8000) });
+export const taskArchiveSchema = z.object({ expectedRevision: z.number().int().positive() });
+
+export type Task = {
+  id: string;
+  projectId: string;
+  repositoryId: string | null;
+  seq: number;
+  title: string;
+  description: string;
+  spec: string;
+  acceptanceCriteria: string;
+  priority: TaskPriority;
+  status: TaskStatus;
+  reviewStatus: ReviewStatus;
+  deploymentStatus: DeploymentStatus;
+  assignedRunner: z.infer<typeof taskRunnerSchema>;
+  model: string;
+  reasoningEffort: string;
+  executionEnvironment: z.infer<typeof taskEnvironmentSchema>;
+  scheduledStartAt: number | null;
+  deadlineAt: number | null;
+  maxExecutionMs: number | null;
+  maxAttempts: number;
+  requiresHumanReview: boolean;
+  requiresDeployment: boolean;
+  progress: number;
+  blocker: string | null;
+  gitBranch: string | null;
+  pullRequest: string | null;
+  orderKey: number;
+  specRevision: number;
+  activeSnapshotId: string | null;
+  archivedAt: number | null;
+  cancelledAt: number | null;
+  revision: number;
+  createdAt: number;
+  updatedAt: number;
+  dependencies: string[];
+};
+
+export type TaskSpecRevision = {
+  id: string; taskId: string; projectId: string; revision: number;
+  title: string; description: string; spec: string; acceptanceCriteria: string; priority: TaskPriority;
+  reason: string; actor: { kind: "user" | "session"; sessionId?: string; runId?: string }; createdAt: number;
+};
+
+export type TaskSpecSnapshot = {
+  id: string; taskId: string; projectId: string; specRevision: number;
+  title: string; description: string; spec: string; acceptanceCriteria: string; priority: TaskPriority; createdAt: number;
+};
+
+export type TaskComment = {
+  id: string; taskId: string; projectId: string;
+  authorKind: "user" | "session"; sessionId: string | null; runId: string | null; body: string; createdAt: number;
+};
+
+export type TaskListFilter = {
+  status?: TaskStatus; priority?: TaskPriority; repositoryId?: string; assignedRunner?: string;
+  query?: string; includeArchived?: boolean; includeCancelled?: boolean; limit?: number; offset?: number;
+};

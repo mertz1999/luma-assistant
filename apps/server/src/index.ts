@@ -2,6 +2,8 @@ import fs from "node:fs";
 import { readEventTail, boundedEvents, writeBoundedStream } from "./memory-bounds.js";
 import { ProjectStore, ProjectError } from "./project-store.js";
 import { createProjectRouter, projectApiError } from "./project-api.js";
+import { TaskStore } from "./task-store.js";
+import { createTaskRouter } from "./task-api.js";
 import { MemoryRuntime } from "./memory-runtime.js";
 import { codexMemoryArgs, claudeMemoryConfig, ensureCursorMemoryConfig, scopedRunnerEnvironment } from "./runner-memory.js";
 import { desktopMode, desktopWorkspaces, assertDesktopWorkspace, assertDesktopFile, desktopCommand, desktopDefaultSandbox, desktopProbeCommand, desktopRunnerEnvironment, inside } from "./desktop-policy.js";
@@ -98,6 +100,7 @@ if (!process.env.CLAUDE_CONFIG_DIR) process.env.CLAUDE_CONFIG_DIR = path.join(da
 try { fs.mkdirSync(process.env.CLAUDE_CONFIG_DIR, { recursive: true }); } catch { /* best effort; downstream handles a missing profile */ }
 const require = createRequire(import.meta.url);
 const projectStore = new ProjectStore(path.join(dataDir, "projects.sqlite"));
+const taskStore = new TaskStore(projectStore.db);
 const memoryRuntime = new MemoryRuntime(projectStore);
 const RUNNER_MCP_DIR = path.join(dataDir, "private-mcp");
 
@@ -7320,6 +7323,7 @@ const persisted = loadPersistedRuns();
 runManager.loadPersisted(persisted.runs, persisted.approvals);
 const sseClients = new Set<express.Response>();
 projectStore.onChange = change => broadcastSse({ kind: change.kind, at: Date.now(), payload: { ...change } });
+taskStore.onChange = change => broadcastSse({ kind: change.kind, at: Date.now(), payload: { ...change } });
 function broadcastSse(event: SseEvent): void {
   if (event.kind === "session.upsert" && event.payload?.session) {
     const session = event.payload.session as unknown as SessionListItem;
@@ -7596,6 +7600,7 @@ app.use("/api", createProjectRouter(projectStore, {
       || Boolean(stable && runManager.getRuns(false).some(run => ["running", "queued"].includes(run.status) && run.config.memorySessionId === stable));
   },
 }));
+app.use("/api", createTaskRouter(taskStore));
 
 function apiOk<T>(data: T): ApiResponse<T> {
   return { ok: true, data };

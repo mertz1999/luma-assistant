@@ -1,5 +1,37 @@
 # Luma Task System — Changelog
 
+## Phase 2 — Task management ✅ (lifecycle validation follows in Phase 3)
+
+**Completed functionality**
+- New tables (`user_version` 2 → 3): `tasks`, `task_dependencies`, `task_spec_revisions`,
+  `task_spec_snapshots`, `task_comments`. Owned/migrated by `ProjectStore`, queried by `TaskStore`.
+- Full task record: project+repository, title/description/Markdown spec/acceptance criteria,
+  P0–P4 priority, 16-state `status` plus independent `review_status` / `deployment_status`
+  (decision D4), assigned runner/model/effort, environment (desktop/cloud/auto), scheduled
+  start, deadline, max execution time, max attempts, review/deployment requirements, progress,
+  blocker, git branch/PR, timestamps and optimistic `revision`.
+- Create/get/list/update, manual reorder (fractional order keys), duplicate, archive/unarchive,
+  cancel. Search + filter (status/priority/repo/runner/text). Dependency graph with self- and
+  cycle-rejection. Spec revision history (append-only) and an immutable spec snapshot captured
+  when execution begins so edits never mutate an active assignment.
+- Comments/feedback with user or session authorship.
+
+**Files** — `packages/shared/src/tasks.ts` (schemas/types), `src/index.ts` export +
+`task.updated` SSE kind; `apps/server/src/project-store.ts` (schema v3 + task DDL);
+`apps/server/src/task-store.ts`, `task-api.ts` (new); `apps/server/src/index.ts` (wire store,
+onChange→SSE, mount router); `apps/server/tests/tasks.test.ts` (new).
+
+**Decisions** — Status kept as the canonical 16-state lifecycle with review/deployment on their
+own axes, so a task may be COMPLETED but not DEPLOYED. Schema stays in `projects.sqlite` (D1).
+Lifecycle *transition validation* + immutable `task_status_history` deferred to Phase 3 so the
+state machine and MCP permissions land together.
+
+**Test results** — `tasks.test.ts` 6/6, `projects.test.ts` 14/14 (no regression), full
+`npm run typecheck` clean, `npm run build` exit 0.
+
+**Known issues / remaining** — No web UI yet (Phase 13). `status` is currently only set by
+create/cancel; validated transitions arrive in Phase 3.
+
 ## Phase 1 — Project knowledge & repositories ✅
 
 **Completed functionality**
