@@ -12,7 +12,9 @@ import { KnowledgeStore } from "./knowledge-store.js";
 import { createKnowledgeRouter } from "./knowledge-api.js";
 import { NotificationStore, Notifier } from "./notification-store.js";
 import { WorktreeManager } from "./worktree.js";
-import type { Notification } from "@luma/shared";
+import { SyncStore } from "./sync-store.js";
+import { createSyncRouter } from "./sync-api.js";
+import type { Notification, SyncEntityType } from "@luma/shared";
 import { MemoryRuntime } from "./memory-runtime.js";
 import { codexMemoryArgs, claudeMemoryConfig, ensureCursorMemoryConfig, scopedRunnerEnvironment } from "./runner-memory.js";
 import { desktopMode, desktopWorkspaces, assertDesktopWorkspace, assertDesktopFile, desktopCommand, desktopDefaultSandbox, desktopProbeCommand, desktopRunnerEnvironment, inside } from "./desktop-policy.js";
@@ -113,6 +115,14 @@ const projectStore = new ProjectStore(path.join(dataDir, "projects.sqlite"));
 const taskStore = new TaskStore(projectStore.db);
 const knowledgeStore = new KnowledgeStore(projectStore.db);
 const notificationStore = new NotificationStore(projectStore.db);
+const syncStore = new SyncStore(projectStore.db);
+const SYNC_DEVICE_ID = process.env.LUMA_DEVICE_ID || os.hostname();
+syncStore.registerDevice({ id: SYNC_DEVICE_ID, name: SYNC_DEVICE_ID, kind: desktopMode ? "desktop" : "cloud" });
+// Capture a local domain change into the sync change-log as a snapshot (best effort; never
+// blocks the primary write). Machine paths / tokens are not part of these snapshots.
+const emitSync = (entityType: SyncEntityType, projectId: string | null, entityId: string, revision: number, payload: Record<string, unknown> | null, deleted = false): void => {
+  try { syncStore.recordChange(entityType, entityId, projectId, revision, payload, SYNC_DEVICE_ID, { deleted }); } catch (error) { console.error("[sync] emit failed", error); }
+};
 const memoryRuntime = new MemoryRuntime(projectStore);
 const taskRuntime = new TaskRuntime(projectStore, taskStore, knowledgeStore);
 const RUNNER_MCP_DIR = path.join(dataDir, "private-mcp");
@@ -7388,8 +7398,18 @@ const taskOrchestrator = new TaskOrchestrator({
 });
 taskOrchestrator.recover();
 const sseClients = new Set<express.Response>();
-projectStore.onChange = change => broadcastSse({ kind: change.kind, at: Date.now(), payload: { ...change } });
-taskStore.onChange = change => broadcastSse({ kind: change.kind, at: Date.now(), payload: { ...change } });
+projectStore.onChange = change => {
+  broadcastSse({ kind: change.kind, at: Date.now(), payload: { ...change } });
+  try {
+    if (change.kind === "project.updated" && change.projectId && !change.sessionId) { const p = projectStore.getProject(change.projectId); emitSync("project", p.id, p.id, p.revision, { name: p.name, description: p.description, instructions: p.instructions, architecture: p.architecture, infrastructure: p.infrastructure, defaultBranch: p.defaultBranch }); }
+    else if (change.kind === "repository.updated" && change.projectId && change.repositoryId) { const r = projectStore.getRepository(change.projectId, change.repositoryId); emitSync("repository", r.projectId, r.id, r.revision, { ...r }, r.deletedAt !== null); }
+    else if (change.kind === "memory.updated" && change.projectId && change.memoryId) { const m = projectStore.getMemory(change.projectId, change.memoryId); emitSync("memory", m.projectId, m.id, m.revision, { title: m.title, content: m.content, category: m.category }, m.deletedAt !== null); }
+  } catch { /* snapshot best effort */ }
+};
+taskStore.onChange = change => {
+  broadcastSse({ kind: change.kind, at: Date.now(), payload: { ...change } });
+  try { const t = taskStore.getTask(change.projectId, change.taskId); emitSync("task", t.projectId, t.id, t.revision, { title: t.title, description: t.description, spec: t.spec, acceptanceCriteria: t.acceptanceCriteria, priority: t.priority, status: t.status, reviewStatus: t.reviewStatus, deploymentStatus: t.deploymentStatus }); } catch { /* best effort */ }
+};
 // Reuse the existing Telegram configuration for task notifications (best effort, in addition to
 // the in-app notification feed). No-op when Telegram is not configured.
 const deliverNotificationToTelegram = (notification: Notification): void => {
@@ -7407,6 +7427,7 @@ knowledgeStore.onChange = change => {
   broadcastSse({ kind: change.kind, at: Date.now(), payload: { ...change } });
   try { notifier.fromKnowledge(change.projectId, change.section, change.id); } catch (error) { console.error("[notify]", error); }
 };
+syncStore.onChange = change => broadcastSse({ kind: "sync.updated", at: Date.now(), payload: { detail: change.detail } });
 function broadcastSse(event: SseEvent): void {
   if (event.kind === "session.upsert" && event.payload?.session) {
     const session = event.payload.session as unknown as SessionListItem;
@@ -7702,6 +7723,7 @@ app.use("/api", createProjectRouter(projectStore, {
 }));
 app.use("/api", createTaskRouter(taskStore));
 app.use("/api", createKnowledgeRouter(knowledgeStore, taskStore));
+app.use("/api", createSyncRouter(syncStore, SYNC_DEVICE_ID));
 {
   const orch = (fn: (req: express.Request) => unknown) => (req: express.Request, res: express.Response) => {
     try { res.json({ ok: true, data: fn(req) }); } catch (error) { projectApiError(error, res); }

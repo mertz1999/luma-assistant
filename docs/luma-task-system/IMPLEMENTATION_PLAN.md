@@ -132,10 +132,20 @@ Mapped from the current repository (branch `feature/luma-task-system`, forked of
 - [ ] Desktop-mode skill sync (currently skipped in desktop mode by existing design) revisited
       with the Phase 8 settings surface.
 
-### Phase 9 — Desktop⇄Cloud sync  `[ ]`
-- [ ] Global IDs, revisions, `sync_events` append-only log, `sync_devices`, `sync_conflicts`.
-- [ ] Incremental + offline + backoff + deletion sync; conflict detection/preservation.
-- [ ] Central execution coordination (no double-claim across Desktop/Cloud); sync states UI.
+### Phase 9 — Desktop⇄Cloud sync  `[~]`
+- [x] Global IDs + revisions; `sync_events` append-only log (monotonic seq); `synced_records`;
+      `sync_cursors`; `sync_devices`; `sync_conflicts`. `SyncStore` + `SyncEngine`.
+- [x] Incremental (per-peer cursor), idempotent (content-hash), offline/reconnect-safe, deletion
+      sync; revisioned LWW with **conflict detection + preservation** (never silently overwrites
+      spec/task), explicit resolution. HTTP protocol `/api/sync/*`. 4 two-device tests.
+- [x] Emission wired for projects, repositories, memory, tasks; `sync.updated` SSE.
+- [ ] Emission for remaining tables + central cross-device execution claim coordinator; sync UI.
+
+### Phase 15 — Database & backend  `[~]`
+- [x] All task-system tables, indexes, transactional updates, additive migrations (user_version
+      1→8), revision validation, soft-deletes/append-only logs across the stores built in
+      Phases 1–14. Orchestration kept independent of runner implementations (DI).
+- [ ] Automated DB backup/restore helper + restore-recovery drill (Phase 16/17).
 
 ### Phase 10 — Technical logs & decisions  `[~]`
 - [x] `technical_logs` (append-only; resource/category/prev→new state/reason/result/evidence/

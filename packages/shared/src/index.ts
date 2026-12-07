@@ -2,6 +2,7 @@ import { z } from "zod";
 export * from "./projects.js";
 export * from "./tasks.js";
 export * from "./knowledge.js";
+export * from "./sync.js";
 export * from "./remote.js";
 
 export const runStatusSchema = z.enum(["queued", "running", "completed", "failed", "stopped"]);
@@ -627,6 +628,7 @@ export const sseEventKinds = [
   "task.updated",
   "knowledge.updated",
   "notification.created",
+  "sync.updated",
   "run.started",
   "run.stdout",
   "run.stderr",

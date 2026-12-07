@@ -1,5 +1,33 @@
 # Luma Task System — Changelog
 
+## Phase 9 — Desktop ⇄ Cloud synchronization ✅ (engine + protocol)
+
+**Completed functionality** (schema v8)
+- Append-only `sync_events` (monotonic seq), `synced_records` (materialised state),
+  `sync_cursors` (per-peer incremental position), `sync_devices` (registry), `sync_conflicts`.
+- `SyncStore.recordChange()` snapshots a local change + appends an event (content-hashed).
+  `applyRemote()` reconciles: apply-when-behind, noop-when-identical, keep-when-newer, and
+  **conflict + preserve both when the same revision diverges** — never silently overwriting
+  specs/tasks. `SyncEngine.pullFrom(peer)` pulls incrementally, idempotently, resumable after
+  offline, advancing the per-peer cursor. Conflicts resolved explicitly (local/remote → new rev).
+- HTTP protocol `/api/sync/{status,register,events,apply,conflicts,conflicts/:id/resolve}`;
+  change emission wired for projects, repositories, memory and tasks; `sync.updated` SSE.
+- Excluded from sync by design: source files, tokens, keys, secrets, machine paths, processes,
+  worktrees, device settings.
+
+**Files** — `packages/shared/src/sync.ts` (new) + export + SSE kind; `apps/server/src/project-store.ts`
+(schema v8); `apps/server/src/sync-store.ts`, `sync-api.ts` (new); `apps/server/src/index.ts`
+(construct, register device, emitSync in project/task onChange, SSE, mount router);
+`apps/server/tests/sync.test.ts` (new); `docs/luma-task-system/SYNCHRONIZATION.md` (new).
+
+**Test results** — `sync.test.ts` 4/4 two-device tests (incremental+idempotent propagation,
+deletion + stale-remote, concurrent-edit conflict preserved + resolved without data loss,
+offline-then-reconnect bulk sync + device registry). Full server suite **77/77**; typecheck +
+build clean.
+
+**Known issues / remaining** — Emission for the remaining tables attaches to the same hook; a
+central cross-device execution-claim coordinator and the sync-state UI are follow-ups.
+
 ## Phase 5 (worktree isolation) + Phase 14 (notifications) ✅
 
 **Completed functionality**
