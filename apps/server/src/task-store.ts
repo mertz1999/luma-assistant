@@ -17,6 +17,7 @@ type TaskChange = { kind: "task.updated"; projectId: string; taskId: string };
 // ProjectStore (same data/projects.sqlite handle), so this class receives that db directly.
 export class TaskStore {
   onChange: (change: TaskChange) => void = () => {};
+  onLifecycle: (task: Task, kind: TaskLifecycleKind, fromStatus: TaskStatus | null) => void = () => {};
 
   constructor(private readonly db: Database.Database) {}
 
@@ -241,16 +242,17 @@ export class TaskStore {
 
   private lifecycle(projectId: string, id: string, actor: TaskActor, mutate: (before: Task) => { note: string; kind: TaskLifecycleKind; fromStatus: TaskStatus | null }): Task {
     this.requireProject(projectId);
-    const task = this.db.transaction(() => {
+    const outcome = this.db.transaction(() => {
       const before = this.taskRow(projectId, id);
       if (before.status === "CANCELLED" || before.archivedAt !== null) throw new ProjectError("This task is cancelled or archived and cannot change state.", 409);
       const { note, kind, fromStatus } = mutate(before);
       const after = this.taskRow(projectId, id);
       this.recordEvent(after, kind, fromStatus, note, actor);
-      return after;
+      return { after, kind, fromStatus };
     }).immediate();
     this.onChange({ kind: "task.updated", projectId, taskId: id });
-    return task;
+    this.onLifecycle(outcome.after, outcome.kind, outcome.fromStatus);
+    return outcome.after;
   }
 
   private bump(projectId: string, id: string, sets: Record<string, unknown>): void {

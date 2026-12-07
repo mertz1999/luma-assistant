@@ -108,3 +108,18 @@ export const knowledgeToolSchemas = {
 } as const;
 export type KnowledgeToolName = keyof typeof knowledgeToolSchemas;
 export const knowledgeReadOnlyTools: KnowledgeToolName[] = ["backlog_list", "technical_log_search", "decision_search", "deployment_history", "execution_get_current", "execution_get_history"];
+
+// --- Phase 14: Notifications --------------------------------------------------------------
+export const notificationKindSchema = z.enum([
+  "task_completed", "task_deployed", "task_failed", "task_blocked", "review_requested", "deployment_failed", "sync_conflict",
+]);
+export type NotificationKind = z.infer<typeof notificationKindSchema>;
+export type NotificationStatus = "unread" | "read";
+export type Notification = {
+  id: string; projectId: string | null; taskId: string | null; kind: NotificationKind;
+  title: string; body: string; link: string; status: NotificationStatus; dedupeKey: string | null; createdAt: number; readAt: number | null;
+};
+export type NotificationInput = {
+  projectId?: string | null; taskId?: string | null; kind: NotificationKind;
+  title: string; body?: string; link?: string; dedupeKey?: string | null;
+};

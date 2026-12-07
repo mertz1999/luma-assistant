@@ -89,8 +89,17 @@ Mapped from the current repository (branch `feature/luma-task-system`, forked of
 ### Phase 5 — Claude/Codex integration  `[~]`
 - [x] Executions recorded separately per attempt (`task_executions`); every execution creates a
       real Luma session linked by `taskId`/`executionId`; `resource_locks` table + acquire/release.
-- [ ] Git worktree isolation + branch-per-task, cross-review/research modes, auto-select
-      refinement (next; builds on the execution + lock primitives shipped here).
+- [x] Git **worktree isolation + branch-per-task** (`WorktreeManager`): each parallel run on a
+      git repo gets its own worktree + `luma/task-<seq>-<exec>` branch; worktree removed on clean
+      completion (branch/commits preserved), kept on failure for inspection.
+- [ ] Cross-review (Claude↔Codex) + independent-research modes + auto-select refinement.
+
+### Phase 14 — Notifications  `[x]`
+- [x] `notifications` table + `NotificationStore` (dedupe via unique key, list, unread count,
+      mark read/all). `notification.created` SSE for in-app. `Notifier` maps task lifecycle
+      (completed/deployed/failed/blocked/review-requested), approval requests and failed
+      deployments to notifications; reuses the existing Telegram config for best-effort push;
+      duplicates prevented. REST under `/api/notifications`.
 
 ### Phase 5 — Claude/Codex integration  `[ ]`
 - [ ] Execution modes (implement/review/cross-review/research/auto-select), per scope config.

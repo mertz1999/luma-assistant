@@ -1,5 +1,36 @@
 # Luma Task System — Changelog
 
+## Phase 5 (worktree isolation) + Phase 14 (notifications) ✅
+
+**Completed functionality**
+- **Git worktree + branch isolation** (`apps/server/src/worktree.ts`, `WorktreeManager`): each
+  parallel autonomous run on a git repository gets its own worktree under `data/worktrees/<exec>`
+  on a fresh `luma/task-<seq>-<exec8>` branch off HEAD, so no two workers share a working
+  directory. The orchestrator adapter creates it at start and records branch + worktree path on
+  the execution; the worktree is removed on clean completion (branch + commits preserved) and
+  kept on failure/stop for inspection. Non-git workspaces fall back to the raw path.
+- **Notifications** (schema v7 `notifications`, `NotificationStore` + `Notifier`): in-app feed
+  with dedupe (unique dedupe key), list, unread count, mark read / read-all, `notification.created`
+  SSE. The notifier maps task lifecycle (COMPLETED/DEPLOYED/FAILED/BLOCKED/NEEDS_HUMAN_REVIEW —
+  only on a real status change), approval requests and failed deployments to notifications, and
+  reuses the existing Telegram config (`TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID`) for best-effort
+  push. Duplicate notifications are prevented. REST under `/api/notifications`.
+
+**Files** — `apps/server/src/worktree.ts`, `notification-store.ts` (new); `packages/shared/src/knowledge.ts`
+(notification types), `src/index.ts` (`notification.created` SSE); `apps/server/src/project-store.ts`
+(schema v7); `apps/server/src/task-store.ts` (`onLifecycle(task, kind, fromStatus)` hook);
+`apps/server/src/index.ts` (construct worktree manager + notification store + notifier, SSE,
+Telegram delivery, worktree create/cleanup in the orchestrator adapter, notification REST);
+`apps/server/tests/worktree.test.ts`, `notifications.test.ts` (new).
+
+**Test results** — `worktree.test.ts` 1/1 (real git: isolate, branch, cleanup-preserves-branch),
+`notifications.test.ts` 3/3 (dedupe/list/read; lifecycle mapping; approval + failed-deploy).
+Full server suite **73/73**; typecheck + build clean.
+
+**Known issues / remaining** — Cross-review (Claude↔Codex) + research modes + auto-select
+refinement are the rest of Phase 5. Notification *preferences* + daily summaries, and the
+in-app notification UI, come with Phase 13.
+
 ## Phases 10–12 — Technical logs, decisions, backlog, deployments & approvals ✅
 
 **Completed functionality** (schema v6; `KnowledgeStore` sharing projects.sqlite)

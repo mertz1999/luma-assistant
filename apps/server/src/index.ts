@@ -10,6 +10,9 @@ import { OrchestratorStore } from "./orchestrator-store.js";
 import { TaskOrchestrator } from "./orchestrator.js";
 import { KnowledgeStore } from "./knowledge-store.js";
 import { createKnowledgeRouter } from "./knowledge-api.js";
+import { NotificationStore, Notifier } from "./notification-store.js";
+import { WorktreeManager } from "./worktree.js";
+import type { Notification } from "@luma/shared";
 import { MemoryRuntime } from "./memory-runtime.js";
 import { codexMemoryArgs, claudeMemoryConfig, ensureCursorMemoryConfig, scopedRunnerEnvironment } from "./runner-memory.js";
 import { desktopMode, desktopWorkspaces, assertDesktopWorkspace, assertDesktopFile, desktopCommand, desktopDefaultSandbox, desktopProbeCommand, desktopRunnerEnvironment, inside } from "./desktop-policy.js";
@@ -109,6 +112,7 @@ const require = createRequire(import.meta.url);
 const projectStore = new ProjectStore(path.join(dataDir, "projects.sqlite"));
 const taskStore = new TaskStore(projectStore.db);
 const knowledgeStore = new KnowledgeStore(projectStore.db);
+const notificationStore = new NotificationStore(projectStore.db);
 const memoryRuntime = new MemoryRuntime(projectStore);
 const taskRuntime = new TaskRuntime(projectStore, taskStore, knowledgeStore);
 const RUNNER_MCP_DIR = path.join(dataDir, "private-mcp");
@@ -7343,6 +7347,7 @@ runManager.loadPersisted(persisted.runs, persisted.approvals);
 // --- Autonomous task orchestrator (Phase 4) -------------------------------------------------
 const orchestratorStore = new OrchestratorStore(projectStore.db);
 taskRuntime.executions = orchestratorStore;
+const worktreeManager = new WorktreeManager(path.join(dataDir, "worktrees"));
 const DEFAULT_RUNNER_MODEL: Record<string, string> = { claude: DEFAULT_CLAUDE_MODEL, codex: DEFAULT_CODEX_MODEL, cursor: DEFAULT_CURSOR_MODEL };
 const taskOrchestrator = new TaskOrchestrator({
   projects: projectStore, tasks: taskStore, store: orchestratorStore,
@@ -7355,7 +7360,15 @@ const taskOrchestrator = new TaskOrchestrator({
     startRun: ({ execution, task, snapshot }) => {
       const repo = task.repositoryId ? projectStore.getRepository(task.projectId, task.repositoryId) : null;
       const repoPath = repo ? (execution.environment === "desktop" ? repo.desktopPath : repo.cloudPath) : "";
-      const workspace = repoPath || defaultWorkspace;
+      // Parallel runs on the same repo get an isolated git worktree + branch so no two workers
+      // ever modify the same working directory. Falls back to the raw path for non-git workspaces.
+      let workspace = repoPath || defaultWorkspace;
+      if (repoPath && worktreeManager.isGitRepo(repoPath)) {
+        const branch = task.gitBranch || WorktreeManager.branchName(task.seq, execution.id);
+        const wt = worktreeManager.create(repoPath, branch, execution.id);
+        workspace = wt.path;
+        orchestratorStore.update(execution.id, { branch, worktree_path: wt.path });
+      }
       const prompt = [
         "You are an autonomous Luma task worker. Follow the luma-task-management skill exactly.",
         `Your assigned task is "${task.title}" (#${task.seq}). Call task_get_current and task_get_spec for the authoritative specification and acceptance criteria (snapshot ${snapshot.id}), read project context and prior decisions, then implement it.`,
@@ -7377,7 +7390,23 @@ taskOrchestrator.recover();
 const sseClients = new Set<express.Response>();
 projectStore.onChange = change => broadcastSse({ kind: change.kind, at: Date.now(), payload: { ...change } });
 taskStore.onChange = change => broadcastSse({ kind: change.kind, at: Date.now(), payload: { ...change } });
-knowledgeStore.onChange = change => broadcastSse({ kind: change.kind, at: Date.now(), payload: { ...change } });
+// Reuse the existing Telegram configuration for task notifications (best effort, in addition to
+// the in-app notification feed). No-op when Telegram is not configured.
+const deliverNotificationToTelegram = (notification: Notification): void => {
+  const token = process.env.TELEGRAM_BOT_TOKEN, chatId = process.env.TELEGRAM_CHAT_ID;
+  if (!token || !chatId) return;
+  const base = process.env.TELEGRAM_API_BASE || "https://api.telegram.org";
+  const body: Record<string, unknown> = { chat_id: chatId, text: `${notification.title}\n${notification.body}`.slice(0, 3500), disable_web_page_preview: true };
+  if (process.env.TELEGRAM_SESSIONS_THREAD_ID) body.message_thread_id = Number(process.env.TELEGRAM_SESSIONS_THREAD_ID);
+  void fetch(`${base}/bot${token}/sendMessage`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(() => {});
+};
+const notifier = new Notifier(notificationStore, knowledgeStore, deliverNotificationToTelegram);
+notificationStore.onChange = change => broadcastSse({ kind: change.kind, at: Date.now(), payload: { ...change } });
+taskStore.onLifecycle = (task, kind, fromStatus) => { try { notifier.fromTaskLifecycle(task, kind, fromStatus); } catch (error) { console.error("[notify]", error); } };
+knowledgeStore.onChange = change => {
+  broadcastSse({ kind: change.kind, at: Date.now(), payload: { ...change } });
+  try { notifier.fromKnowledge(change.projectId, change.section, change.id); } catch (error) { console.error("[notify]", error); }
+};
 function broadcastSse(event: SseEvent): void {
   if (event.kind === "session.upsert" && event.payload?.session) {
     const session = event.payload.session as unknown as SessionListItem;
@@ -7607,6 +7636,18 @@ runManager.on("sse", (event: SseEvent) => {
 });
 runManager.on("run.lifecycle", (event: RunLifecycleEvent) => {
   if (["completed", "failed", "stopped"].includes(event.kind)) {
+    // On clean completion, remove the worktree (the branch + committed work persist). On
+    // failure/stop we keep it for inspection and recovery.
+    if (event.kind === "completed") {
+      try {
+        const exec = orchestratorStore.getExecutionByRunId(event.run.id);
+        if (exec?.worktreePath) {
+          const repo = exec.taskId ? (() => { try { const t = taskStore.getTask(exec.projectId, exec.taskId!); return t.repositoryId ? projectStore.getRepository(exec.projectId, t.repositoryId) : null; } catch { return null; } })() : null;
+          const repoPath = repo ? (exec.environment === "desktop" ? repo.desktopPath : repo.cloudPath) : "";
+          if (repoPath) worktreeManager.remove(repoPath, exec.worktreePath);
+        }
+      } catch (error) { console.error("[orchestrator] worktree cleanup failed", error); }
+    }
     try { taskOrchestrator.onRunOutcome(event.run.id, event.kind as "completed" | "failed" | "stopped", event.run.lastError ?? undefined); } catch (error) { console.error("[orchestrator] outcome handling failed", error); }
     memoryRuntime.revokeRun(event.run.id);
     taskRuntime.revokeRun(event.run.id);
@@ -7676,6 +7717,9 @@ app.use("/api", createKnowledgeRouter(knowledgeStore, taskStore));
   app.post("/api/orchestrator/tick", orch(() => ({ started: taskOrchestrator.tick() })));
   app.get("/api/orchestrator/executions", orch(req => ({ executions: orchestratorStore.listExecutions({ taskId: typeof req.query.taskId === "string" ? req.query.taskId : undefined, projectId: typeof req.query.projectId === "string" ? req.query.projectId : undefined, limit: Number(req.query.limit) || 200 }) })));
   app.post("/api/projects/:projectId/tasks/:taskId/run-now", orch(req => ({ execution: taskOrchestrator.runTaskNow(req.params.projectId, req.params.taskId) })));
+  app.get("/api/notifications", orch(req => ({ notifications: notificationStore.list({ projectId: typeof req.query.projectId === "string" ? req.query.projectId : undefined, status: typeof req.query.status === "string" ? req.query.status : undefined, limit: Number(req.query.limit) || undefined }), unread: notificationStore.unreadCount(typeof req.query.projectId === "string" ? req.query.projectId : undefined) })));
+  app.post("/api/notifications/:id/read", orch(req => { notificationStore.markRead(req.params.id); return { ok: true }; }));
+  app.post("/api/notifications/read-all", orch(req => { notificationStore.markAllRead(typeof req.body?.projectId === "string" ? req.body.projectId : undefined); return { ok: true }; }));
 }
 
 function apiOk<T>(data: T): ApiResponse<T> {

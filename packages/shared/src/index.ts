@@ -626,6 +626,7 @@ export const sseEventKinds = [
   "repository.updated",
   "task.updated",
   "knowledge.updated",
+  "notification.created",
   "run.started",
   "run.stdout",
   "run.stderr",
