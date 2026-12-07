@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { RunCapacity } from "./run-capacity.js";
 import { readEventTail, boundedEvents, writeBoundedStream } from "./memory-bounds.js";
 import { ProjectStore, ProjectError } from "./project-store.js";
 import { createProjectRouter, projectApiError } from "./project-api.js";
@@ -172,6 +173,11 @@ const DEFAULT_CURSOR_MODELS: CursorModelInfo[] = [
 const DEFAULT_REASONING_EFFORT = normalizeReasoningEffort(process.env.DEFAULT_REASONING_EFFORT);
 const DEFAULT_SANDBOX = resolveDefaultSandboxMode();
 const MAX_CONCURRENT_RUNS = Number(process.env.MAX_CONCURRENT_RUNS || 8);
+const runCapacity = new RunCapacity(path.join(dataDir, "run-capacity.json"), {
+  maxConcurrentRuns: MAX_CONCURRENT_RUNS,
+  reserveMemoryMb: Number(process.env.RUN_MEMORY_RESERVE_MB || 0),
+  memoryPerRunMb: Number(process.env.RUN_MEMORY_PER_RUN_MB || 512),
+});
 /**
  * Cursor often stays alive after the final reply (e.g. child servers).
  * Idle-complete is a fallback only when the turn looks settled (assistant
@@ -1840,8 +1846,10 @@ class RunManager extends EventEmitter {
   }
 
   hasCapacity(): boolean {
-    return this.activeRuns.size < MAX_CONCURRENT_RUNS;
+    return runCapacity.status(this.activeRuns.size).canStart;
   }
+
+  capacityStatus() { return runCapacity.status(this.activeRuns.size); }
 
   isSessionActive(sessionId: string): boolean {
     return this.hasActiveRunInSession(sessionId);
@@ -1849,7 +1857,7 @@ class RunManager extends EventEmitter {
 
   startRun(config: RunConfig): RunRecord {
     if (!this.hasCapacity()) {
-      throw new Error(`Maximum concurrent runs reached (${MAX_CONCURRENT_RUNS})`);
+      throw new Error(`Agent capacity unavailable: ${runCapacity.status(this.activeRuns.size).reason}`);
     }
 
     const effectiveConfig = resolveEffectiveRunConfig(config);
@@ -1908,6 +1916,7 @@ class RunManager extends EventEmitter {
       taskRuntime.issue({ runId, sessionId: binding.id, projectId: binding.projectId, writable, taskId: effectiveConfig.taskId ?? null, executionId: effectiveConfig.executionId ?? null });
     }
     this.runs.set(runId, record);
+    runCapacity.reserveStart();
     try {
     if (effectiveConfig.runner === "claude") {
       this.startClaudeExecution(runId, effectiveConfig, prompt);
@@ -3495,7 +3504,7 @@ class AgentScheduleManager {
     }
 
     if (!this.runManager.hasCapacity()) {
-      return failExecution("skipped", `Maximum concurrent runs reached (${MAX_CONCURRENT_RUNS})`);
+      return failExecution("skipped", `Agent capacity unavailable (${runCapacity.getSettings().maxConcurrentRuns} slots; memory headroom required)`);
     }
 
     try {
@@ -6193,7 +6202,7 @@ class MessageStore {
       text: input.text,
       createdAt,
       sequence: this.messageDb.nextSequence(sessionId),
-      deliveryStatus: "sent",
+      deliveryStatus: "pending",
       attachments: normalizeAttachmentRefs(input.attachments),
     };
 
@@ -6756,6 +6765,8 @@ class OutboxProcessor {
     this.load();
   }
 
+  wake(): void { this.scheduleProcessing(0); }
+
   enqueue(item: Omit<MessageOutboxItem, "id" | "attempts" | "status" | "nextAttemptAt" | "lastError" | "latestRunId" | "createdAt" | "updatedAt">): void {
     const now = Date.now();
     this.items.push({
@@ -6973,7 +6984,9 @@ class OutboxProcessor {
     // A run's completion wakes blocked sessions. Only schedule a timer for
     // messages that can actually start, so busy sessions do not spin at 0ms.
     const nextPending = this.runnableQueueHeads().reduce((earliest, item) => Math.min(earliest, item.nextAttemptAt ?? 0), Infinity);
-    if (this.runManager.hasCapacity() && Number.isFinite(nextPending)) this.scheduleProcessing(Math.max(0, nextPending - Date.now()));
+    // Also wake after memory pressure clears without requiring a run to finish.
+    if (Number.isFinite(nextPending)) this.scheduleProcessing(this.runManager.hasCapacity()
+      ? Math.max(0, nextPending - Date.now()) : 5000);
   }
 }
 
@@ -7356,8 +7369,17 @@ app.get("/api/health", (_req, res) => res.json(apiOk({
   desktop: desktopMode,
   uptimeSeconds: Math.floor(process.uptime()),
   memory: process.memoryUsage(),
-  maxConcurrentRuns: MAX_CONCURRENT_RUNS,
+  maxConcurrentRuns: runCapacity.getSettings().maxConcurrentRuns,
+  capacity: runManager.capacityStatus(),
 })));
+app.get("/api/system/run-capacity", (_req, res) => res.json(apiOk(runManager.capacityStatus())));
+app.put("/api/system/run-capacity", (req, res) => {
+  try {
+    runCapacity.update(req.body);
+    outboxProcessor?.wake();
+    res.json(apiOk(runManager.capacityStatus()));
+  } catch (error) { res.status(400).json(apiErr(error instanceof Error ? error.message : "Invalid capacity settings")); }
+});
 if (desktopMode) {
   app.use((req, res, next) => {
     const requested = req.body?.workspace || req.query.workspace;

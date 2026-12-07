@@ -93,8 +93,10 @@ test("a full agent pool leaves messages queued without retries or a busy loop", 
   processor.items = [{ id: "queued", sessionId: "s1", status: "pending", attempts: 0, nextAttemptAt: 0 }];
   processor.busySessionIds = new Set();
   processor.runManager = { hasCapacity: () => false, isSessionActive: () => false };
-  processor.scheduleProcessing = () => { throw new Error("must wake on completion instead of spinning"); };
+  let delay = 0;
+  processor.scheduleProcessing = (ms: number) => { delay = ms; };
   await processor.processReadyItems();
   assert.equal(processor.items[0].status, "pending");
   assert.equal(processor.items[0].attempts, 0);
+  assert.equal(delay, 5000, "bounded retry wakes when memory becomes available");
 });
