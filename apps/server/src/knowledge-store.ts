@@ -7,6 +7,7 @@ import {
 } from "@luma/shared";
 import { ProjectError } from "./project-store.js";
 import type { TaskActor } from "./task-store.js";
+import { redactSecrets } from "./redact.js";
 
 const userActor: TaskActor = { kind: "user" };
 type KnowledgeChange = { kind: "knowledge.updated"; projectId: string; section: string; id: string };
@@ -84,6 +85,7 @@ export class KnowledgeStore {
   // --- Technical logs (append-only) -------------------------------------------------------
   addTechnicalLog(projectId: string, input: unknown, actor: TaskActor = userActor): TechnicalLog {
     const data = technicalLogInputSchema.parse(input);
+    for (const k of ["previousState", "newState", "reason", "result", "verification", "rollback"] as const) data[k] = redactSecrets(data[k]);
     this.requireProject(projectId);
     const id = randomUUID(), now = Date.now();
     this.db.prepare(`INSERT INTO technical_logs (id, project_id, task_id, repository_id, environment, resource, category, previous_state, new_state, reason, result, verification, rollback, author_kind, session_id, run_id, created_at)
@@ -164,6 +166,7 @@ export class KnowledgeStore {
   // --- Deployments (append-only) ----------------------------------------------------------
   recordDeployment(projectId: string, input: unknown, actor: TaskActor = userActor): Deployment {
     const data = deploymentInputSchema.parse(input);
+    for (const k of ["result", "healthChecks", "rollbackInfo"] as const) data[k] = redactSecrets(data[k]);
     this.requireProject(projectId);
     const id = randomUUID(), now = Date.now();
     this.db.prepare(`INSERT INTO deployments (id, project_id, task_id, repository_id, environment, commit_hash, version, status, result, health_checks, rollback_info, url, author_kind, session_id, run_id, created_at)
@@ -199,6 +202,7 @@ export class KnowledgeStore {
   getApproval(projectId: string, id: string): Approval { this.requireProject(projectId); return this.approvalRow(projectId, id); }
   requestApproval(projectId: string, input: unknown, actor: TaskActor = userActor): Approval {
     const data = approvalRequestSchema.parse(input);
+    data.summary = redactSecrets(data.summary); data.proposedAction = redactSecrets(data.proposedAction);
     this.requireProject(projectId);
     const id = randomUUID(), now = Date.now();
     this.db.prepare(`INSERT INTO approvals (id, project_id, task_id, execution_id, kind, summary, proposed_action, task_revision, status, requested_by_kind, requested_session_id, requested_run_id, note, decided_at, revision, created_at, updated_at)

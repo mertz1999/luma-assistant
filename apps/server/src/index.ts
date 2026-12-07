@@ -7389,7 +7389,7 @@ const taskOrchestrator = new TaskOrchestrator({
         runner: execution.runner, workspace, prompt,
         model: task.model || DEFAULT_RUNNER_MODEL[execution.runner] || DEFAULT_CLAUDE_MODEL,
         reasoningEffort: (task.reasoningEffort || "high") as RunConfig["reasoningEffort"],
-        sandbox: "workspace-write", approvalPolicy: "never", planMode: false, askMode: false,
+        sandbox: orchestratorStore.getConfig().autonomousSandbox, approvalPolicy: orchestratorStore.getConfig().autonomousApprovalPolicy, planMode: false, askMode: false,
         attachments: [], skills: [], agents: [],
       });
       return { runId: run.id, sessionId: run.sessionId };
@@ -7742,6 +7742,7 @@ app.use("/api", createSyncRouter(syncStore, SYNC_DEVICE_ID));
   app.get("/api/notifications", orch(req => ({ notifications: notificationStore.list({ projectId: typeof req.query.projectId === "string" ? req.query.projectId : undefined, status: typeof req.query.status === "string" ? req.query.status : undefined, limit: Number(req.query.limit) || undefined }), unread: notificationStore.unreadCount(typeof req.query.projectId === "string" ? req.query.projectId : undefined) })));
   app.post("/api/notifications/:id/read", orch(req => { notificationStore.markRead(req.params.id); return { ok: true }; }));
   app.post("/api/notifications/read-all", orch(req => { notificationStore.markAllRead(typeof req.body?.projectId === "string" ? req.body.projectId : undefined); return { ok: true }; }));
+  app.post("/api/admin/backup", (req, res) => { projectStore.backup(path.join(dataDir, "backups")).then(file => res.json({ ok: true, data: { file } })).catch(error => projectApiError(error, res)); });
 }
 
 function apiOk<T>(data: T): ApiResponse<T> {
@@ -9114,6 +9115,8 @@ const httpServer = app.listen(API_PORT, HOST, () => {
   taskRuntime.url = `http://127.0.0.1:${listeningPort}/api/mcp/tasks`;
   // Periodic scheduling pass; a no-op unless autonomous execution is enabled in the config.
   setInterval(() => { try { taskOrchestrator.tick(); } catch (error) { console.error("[orchestrator] tick failed", error); } }, 15_000).unref();
+  // Daily task-system database backup (retains the 10 most recent).
+  setInterval(() => { void projectStore.backup(path.join(dataDir, "backups")).catch(error => console.error("[backup] failed", error)); }, 24 * 60 * 60_000).unref();
   sessionTelegramBridge?.start();
   modelCatalogService.start();
   if (desktopMode) void refreshDesktopCursorModels();

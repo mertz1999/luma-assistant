@@ -8,6 +8,7 @@ import {
   type TaskStatus, type TaskLifecycleKind,
 } from "@luma/shared";
 import { ProjectError } from "./project-store.js";
+import { redactSecrets } from "./redact.js";
 
 export type TaskActor = { kind: "user" | "session"; sessionId?: string; runId?: string };
 const userActor: TaskActor = { kind: "user" };
@@ -223,7 +224,7 @@ export class TaskStore {
   private recordEvent(task: Task, kind: TaskLifecycleKind, fromStatus: TaskStatus | null, note: string, actor: TaskActor): void {
     this.db.prepare(`INSERT INTO task_status_history (id, task_id, project_id, kind, from_status, to_status, review_status, deployment_status, progress, note, actor, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(randomUUID(), task.id, task.projectId, kind, fromStatus, task.status, task.reviewStatus, task.deploymentStatus, task.progress, note, JSON.stringify(actor), Date.now());
+      .run(randomUUID(), task.id, task.projectId, kind, fromStatus, task.status, task.reviewStatus, task.deploymentStatus, task.progress, redactSecrets(note), JSON.stringify(actor), Date.now());
   }
 
   private assertTransition(from: TaskStatus, to: TaskStatus): void {
@@ -379,7 +380,7 @@ export class TaskStore {
     this.taskRow(projectId, id);
     const commentId = randomUUID(), now = Date.now();
     this.db.prepare("INSERT INTO task_comments (id, task_id, project_id, author_kind, session_id, run_id, body, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(commentId, id, projectId, actor.kind, actor.sessionId ?? null, actor.runId ?? null, data.body, now);
+      .run(commentId, id, projectId, actor.kind, actor.sessionId ?? null, actor.runId ?? null, redactSecrets(data.body), now);
     this.onChange({ kind: "task.updated", projectId, taskId: id });
     return this.listComments(projectId, id).find(comment => comment.id === commentId)!;
   }

@@ -204,6 +204,18 @@ export class ProjectStore {
 
   close(): void { this.db.close(); }
 
+  // Consistent online backup of the whole task-system database (projects, tasks, knowledge,
+  // executions, sync log). Returns the written file path.
+  async backup(directory: string, now: number = Date.now()): Promise<string> {
+    fs.mkdirSync(directory, { recursive: true });
+    const file = path.join(directory, `projects-${now}.sqlite`);
+    await this.db.backup(file);
+    // Keep the 10 most recent backups.
+    const backups = fs.readdirSync(directory).filter(name => name.startsWith("projects-") && name.endsWith(".sqlite")).sort();
+    for (const stale of backups.slice(0, Math.max(0, backups.length - 10))) { try { fs.rmSync(path.join(directory, stale)); } catch { /* ignore */ } }
+    return file;
+  }
+
   private projectRow(id: string): Project {
     const row = this.db.prepare(`SELECT id, name, description, instructions, architecture, infrastructure, default_branch AS defaultBranch,
       allow_agent_memory AS allowAgentMemory, revision, created_at AS createdAt, updated_at AS updatedAt,

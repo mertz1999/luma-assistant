@@ -14,6 +14,25 @@ Luma Assistant connects to Codex and Claude Code on your machine or server and g
 
 It keeps the core coding-agent workflow available in the app: runner selection, model and thinking controls, plan mode, MCP tools, workspace instructions such as `AGENTS.md`, agents, skills, terminal access, voice input, inline tool output, and session history.
 
+## Autonomous Task System
+
+Luma can define complete task specifications, assign them to projects, set priorities and
+schedules, and let Claude Code and Codex execute and manage them autonomously — updating task
+status, documenting technical changes and decisions, reporting blockers and tests with evidence,
+recording deployments, and requesting human review. Luma owns orchestration, synchronization,
+security, scheduling, resource allocation and visibility — no external task service required.
+
+Open it at **`#/tasks`**. See [`docs/luma-task-system/`](docs/luma-task-system/) —
+[User Guide](docs/luma-task-system/USER_GUIDE.md),
+[Architecture](docs/luma-task-system/ARCHITECTURE.md),
+[Database](docs/luma-task-system/DATABASE.md),
+[API](docs/luma-task-system/API.md),
+[MCP](docs/luma-task-system/MCP.md),
+[Skills](docs/luma-task-system/SKILLS.md),
+[Synchronization](docs/luma-task-system/SYNCHRONIZATION.md),
+[Security](docs/luma-task-system/SECURITY.md),
+[Deployment](docs/luma-task-system/DEPLOYMENT.md).
+
 ## Features
 
 ### Assistant Workspace

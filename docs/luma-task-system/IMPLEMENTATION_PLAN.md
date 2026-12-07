@@ -179,15 +179,23 @@ Mapped from the current repository (branch `feature/luma-task-system`, forked of
 ### Phase 15 — DB & backend  `[ ]`
 - [ ] Finalize all tables, indexes, transactional updates, migrations, backups, recovery.
 
-### Phase 16 — Security & reliability  `[ ]`
-- [ ] Scoped permissions, restricted autonomous env, locks, secret redaction, approval
-      enforcement, timeouts/retries, emergency stop, restart recovery, stale-worker protection.
+### Phase 16 — Security & reliability  `[~]`
+- [x] Run-scoped MCP permissions, task-scoped worker authorization, server-derived identity,
+      worktree isolation, resource locks, secret redaction, approval enforcement, no
+      self-approval/self-escalation, execution timeouts, retry limits, emergency stop, restart
+      recovery, configurable autonomous sandbox/approval (independent of manual), DB backup.
+- [ ] Central cross-device execution-claim coordinator (rides on Phase 9 sync).
 
-### Phase 17 — Testing  `[ ]`
-- [ ] Unit/integration/e2e per acceptance list; simulated runners; real-runner smoke; full build.
+### Phase 17 — Testing  `[~]`
+- [x] Unit tests across every store/runtime (81 passing); simulated-runner **end-to-end** test
+      (define → orchestrate → AI-reports-via-MCP → human review → complete → notify); security
+      tests (redaction, backup). Full `npm run typecheck` + `npm run build` green.
+- [ ] Controlled real-runner smoke test (needs an installed Claude/Codex CLI + credentials).
 
-### Phase 18 — Docs & delivery  `[ ]`
-- [ ] Complete `docs/luma-task-system/*`; update README; per-phase + final reports.
+### Phase 18 — Docs & delivery  `[x]`
+- [x] `docs/luma-task-system/`: IMPLEMENTATION_PLAN, ARCHITECTURE, DATABASE, API, MCP, SKILLS,
+      SYNCHRONIZATION, SECURITY, DEPLOYMENT, USER_GUIDE, CHANGELOG. README section added.
+      Per-phase records kept in CHANGELOG; final report in the delivery summary.
 
 ---
 

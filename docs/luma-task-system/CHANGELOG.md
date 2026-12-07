@@ -1,5 +1,35 @@
 # Luma Task System — Changelog
 
+## Phases 16–18 — Security hardening, end-to-end tests, documentation ✅
+
+**Completed functionality**
+- **Security (16):** secret redaction (`redact.ts`) applied to AI-authored technical logs,
+  deployment records, approvals, comments and lifecycle notes; configurable autonomous-worker
+  permissions (`autonomousSandbox`/`autonomousApprovalPolicy`, independent of manual settings);
+  online DB backup (`ProjectStore.backup`, 10 retained) + `POST /api/admin/backup` + daily timer.
+  (Run-scoped MCP auth, worktree isolation, no self-approval/escalation, leases/timeouts/retry/
+  emergency-stop/recovery were delivered in earlier phases.)
+- **Testing (17):** a simulated-runner **end-to-end** test exercises the full production path —
+  define a task → orchestrator claims + starts → the AI reports progress, records a technical log
+  and requests review over the **real luma-tasks MCP** → the AI is blocked from self-completing a
+  review-gated task → a human approves → the AI completes → the orchestrator records the outcome →
+  a completion notification is raised → the AI reads its execution history. Plus security tests
+  (redaction + backup).
+- **Docs (18):** ARCHITECTURE, DATABASE, API, SECURITY, DEPLOYMENT, USER_GUIDE added (joining
+  IMPLEMENTATION_PLAN, MCP, SKILLS, SYNCHRONIZATION, CHANGELOG); README section added.
+
+**Files** — `apps/server/src/redact.ts` (new); `knowledge-store.ts`, `task-store.ts` (redaction);
+`packages/shared/src/tasks.ts` (autonomous permission config); `apps/server/src/project-store.ts`
+(`backup`); `apps/server/src/index.ts` (backup endpoint + timer, autonomous perms from config);
+`apps/server/tests/{security,e2e}.test.ts` (new); `docs/luma-task-system/*`, `README.md`.
+
+**Test results** — full server suite **81/81** (adds e2e + 3 security); `npm run typecheck` +
+`npm run build` green.
+
+**Known issues / remaining** — Controlled real-runner smoke test needs an installed CLI +
+credentials; central cross-device execution-claim coordinator rides on the sync layer; Phase 5
+cross-review/research modes and the Phase 13 calendar view + main-nav launcher remain as polish.
+
 ## Phase 13 — User interface ✅ (first full surface)
 
 **Completed functionality**

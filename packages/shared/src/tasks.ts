@@ -220,6 +220,10 @@ export const executionConfigSchema = z.object({
   reservedManualSlots: z.number().int().min(0).max(32).default(1),
   finishRunningTasksAfterHours: z.boolean().default(true),
   defaultRunner: executionRunnerSchema.default("claude"),
+  // Autonomous workers run with these permissions, independent of any manual/unrestricted
+  // runner settings. Conservative defaults; production/destructive work still needs approval.
+  autonomousSandbox: z.enum(["read-only", "workspace-write", "danger-full-access"]).default("workspace-write"),
+  autonomousApprovalPolicy: z.enum(["untrusted", "on-failure", "on-request", "never"]).default("never"),
 });
 export type ExecutionConfig = z.infer<typeof executionConfigSchema>;
 
