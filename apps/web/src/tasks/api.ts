@@ -17,6 +17,8 @@ export const taskApi = {
   getTask: (projectId: string, taskId: string) => request<{ task: Task }>(`/api/projects/${projectId}/tasks/${taskId}`).then(d => d.task),
   createTask: (projectId: string, input: Partial<TaskInput> & { title: string }) =>
     request<{ task: Task }>(`/api/projects/${projectId}/tasks`, { method: "POST", body: JSON.stringify(input) }).then(d => d.task),
+  updateTask: (projectId: string, taskId: string, body: Record<string, unknown>) =>
+    request<{ task: Task }>(`/api/projects/${projectId}/tasks/${taskId}`, { method: "PATCH", body: JSON.stringify(body) }).then(d => d.task),
   updateTaskStatus: (projectId: string, taskId: string, status: TaskStatus, note = "") =>
     request<{ task: Task }>(`/api/projects/${projectId}/tasks/${taskId}/status`, { method: "POST", body: JSON.stringify({ status, note }) }).then(d => d.task),
   reviewDecision: (projectId: string, taskId: string, decision: string, note = "") =>

@@ -107,18 +107,36 @@ function Kanban({ tasks, onOpen }: { tasks: Task[]; onOpen: (id: string) => void
   );
 }
 
+const RUNNERS = ["auto", "claude", "codex", "cursor"] as const;
+const EFFORTS = ["", "low", "medium", "high", "xhigh", "max"] as const;
+const selectCls = "h-8 rounded-md border border-card-border bg-control px-2 text-sm";
+
 function CreateTask({ projectId, onDone }: { projectId: string; onDone: () => void }): JSX.Element {
   const [title, setTitle] = useState("");
   const [priority, setPriority] = useState("P2");
   const [spec, setSpec] = useState("");
-  const create = useMutation({ mutationFn: () => taskApi.createTask(projectId, { title, priority: priority as never, spec }), onSuccess: onDone });
+  const [runner, setRunner] = useState("auto");
+  const [model, setModel] = useState("");
+  const [effort, setEffort] = useState("");
+  const create = useMutation({
+    mutationFn: () => taskApi.createTask(projectId, { title, priority: priority as never, spec, assignedRunner: runner as never, model, reasoningEffort: effort }),
+    onSuccess: onDone,
+  });
   return (
     <Card className="mb-3">
       <CardContent className="space-y-2">
         <input autoFocus value={title} onChange={e => setTitle(e.target.value)} placeholder="Task title" className="h-9 w-full rounded-md border border-card-border bg-control px-2 text-sm" />
         <textarea value={spec} onChange={e => setSpec(e.target.value)} placeholder="Specification (Markdown)…" rows={3} className="w-full rounded-md border border-card-border bg-control px-2 py-1.5 text-sm" />
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="flex items-center gap-1 text-xs text-foreground/60">Priority
+            <select value={priority} onChange={e => setPriority(e.target.value)} className={selectCls}>{PRIORITIES.map(p => <option key={p} value={p}>{p}</option>)}</select></label>
+          <label className="flex items-center gap-1 text-xs text-foreground/60">Runner
+            <select value={runner} onChange={e => setRunner(e.target.value)} className={selectCls}>{RUNNERS.map(r => <option key={r} value={r}>{r}</option>)}</select></label>
+          <input value={model} onChange={e => setModel(e.target.value)} placeholder="model (blank = runner default)" className="h-8 w-56 rounded-md border border-card-border bg-control px-2 text-sm" />
+          <label className="flex items-center gap-1 text-xs text-foreground/60">Effort
+            <select value={effort} onChange={e => setEffort(e.target.value)} className={selectCls}>{EFFORTS.map(x => <option key={x} value={x}>{x || "default"}</option>)}</select></label>
+        </div>
         <div className="flex items-center gap-2">
-          <select value={priority} onChange={e => setPriority(e.target.value)} className="h-8 rounded-md border border-card-border bg-control px-2 text-sm">{PRIORITIES.map(p => <option key={p} value={p}>{p}</option>)}</select>
           <Button size="sm" disabled={!title.trim() || create.isPending} onClick={() => create.mutate()}>Create</Button>
           <Button size="sm" variant="ghost" onClick={onDone}>Cancel</Button>
           {create.isError && <span className="text-xs text-danger-fg">{(create.error as Error).message}</span>}
@@ -160,6 +178,8 @@ function TaskDetail({ projectId, taskId, onClose, onChanged }: { projectId: stri
             </div>
             {(setStatusM.isError || runNow.isError) && <div className="mb-2 text-xs text-danger-fg">{((setStatusM.error || runNow.error) as Error)?.message}</div>}
 
+            <ExecutionSettings projectId={projectId} task={t} onSaved={refresh} />
+
             <Section label="Specification"><pre className="whitespace-pre-wrap rounded-md bg-control/50 p-2 text-xs">{t.spec || "—"}</pre></Section>
             <Section label="Acceptance criteria"><pre className="whitespace-pre-wrap rounded-md bg-control/50 p-2 text-xs">{t.acceptanceCriteria || "—"}</pre></Section>
             <Section label="History">
@@ -177,6 +197,37 @@ function TaskDetail({ projectId, taskId, onClose, onChanged }: { projectId: stri
         )}
       </div>
     </div>
+  );
+}
+
+function ExecutionSettings({ projectId, task, onSaved }: { projectId: string; task: Task; onSaved: () => void }): JSX.Element {
+  const [runner, setRunner] = useState(task.assignedRunner);
+  const [model, setModel] = useState(task.model);
+  const [effort, setEffort] = useState(task.reasoningEffort);
+  const dirty = runner !== task.assignedRunner || model !== task.model || effort !== task.reasoningEffort;
+  const save = useMutation({
+    mutationFn: () => taskApi.updateTask(projectId, task.id, {
+      title: task.title, description: task.description, spec: task.spec, acceptanceCriteria: task.acceptanceCriteria,
+      priority: task.priority, repositoryId: task.repositoryId, assignedRunner: runner, model, reasoningEffort: effort,
+      executionEnvironment: task.executionEnvironment, scheduledStartAt: task.scheduledStartAt, deadlineAt: task.deadlineAt,
+      maxExecutionMs: task.maxExecutionMs, maxAttempts: task.maxAttempts, requiresHumanReview: task.requiresHumanReview,
+      requiresDeployment: task.requiresDeployment, dependencies: task.dependencies,
+      expectedRevision: task.revision, reason: "Updated execution settings",
+    }),
+    onSuccess: onSaved,
+  });
+  return (
+    <Section label="Execution settings">
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="flex items-center gap-1 text-xs text-foreground/60">Runner
+          <select value={runner} onChange={e => setRunner(e.target.value as Task["assignedRunner"])} className={selectCls}>{RUNNERS.map(r => <option key={r} value={r}>{r}</option>)}</select></label>
+        <input value={model} onChange={e => setModel(e.target.value)} placeholder="model (blank = runner default)" className="h-8 w-56 rounded-md border border-card-border bg-control px-2 text-sm" />
+        <label className="flex items-center gap-1 text-xs text-foreground/60">Effort
+          <select value={effort} onChange={e => setEffort(e.target.value)} className={selectCls}>{EFFORTS.map(x => <option key={x} value={x}>{x || "default"}</option>)}</select></label>
+        <Button size="sm" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>Save</Button>
+        {save.isError && <span className="text-xs text-danger-fg">{(save.error as Error).message}</span>}
+      </div>
+    </Section>
   );
 }
 
