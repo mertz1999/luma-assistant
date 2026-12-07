@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 import type { ExecutionConfig } from "@luma/shared";
+import { useUiStore } from "@/store/useUiStore";
 import { taskApi } from "./api";
 import { TasksView } from "./TasksView";
 import { StatusBadge, PriorityBadge, relativeTime, Empty, SectionTitle, useTaskSystemLiveUpdates } from "./shared";
@@ -13,6 +14,15 @@ type Section = (typeof SECTIONS)[number];
 
 export function TaskSystemApp(): JSX.Element {
   useTaskSystemLiveUpdates();
+  const theme = useUiStore(state => state.theme);
+  const toggleTheme = useUiStore(state => state.toggleTheme);
+  // The Task System renders outside the main App shell, so apply the stored theme here too —
+  // otherwise opening #/tasks directly would not get the dark palette or the `dark` class.
+  useEffect(() => {
+    const root = document.documentElement;
+    root.setAttribute("data-theme", theme);
+    root.classList.toggle("dark", theme === "dark");
+  }, [theme]);
   const [section, setSection] = useState<Section>("Dashboard");
   const projects = useQuery({ queryKey: ["tasks", "projects"], queryFn: taskApi.listProjects });
   const [projectId, setProjectId] = useState<string>("");
@@ -23,11 +33,11 @@ export function TaskSystemApp(): JSX.Element {
   return (
     <div className="flex h-screen bg-background text-foreground">
       <aside className="flex w-52 shrink-0 flex-col border-r border-card-border p-3">
-        <a href="#/" className="mb-4 text-xs text-muted hover:text-foreground">← Back to Luma</a>
+        <a href="#/" className="mb-4 text-xs text-foreground/60 hover:text-foreground">← Back to Luma</a>
         <div className="mb-2 text-sm font-semibold">Task System</div>
         <nav className="space-y-0.5">
           {SECTIONS.map(s => (
-            <button key={s} onClick={() => setSection(s)} className={cn("w-full rounded-md px-2.5 py-1.5 text-left text-sm", section === s ? "bg-control-hover font-medium text-foreground" : "text-muted hover:text-foreground")}>
+            <button key={s} onClick={() => setSection(s)} className={cn("w-full rounded-md px-2.5 py-1.5 text-left text-sm", section === s ? "bg-control-hover font-medium text-foreground" : "text-foreground/60 hover:text-foreground")}>
               {s}
               {s === "Review Center" && notifications.data?.unread ? <span className="ml-1 rounded-full bg-accent px-1.5 text-[10px] text-white">{notifications.data.unread}</span> : null}
             </button>
@@ -41,6 +51,9 @@ export function TaskSystemApp(): JSX.Element {
             {(projects.data ?? []).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
           <NotificationBell />
+          <button type="button" onClick={toggleTheme} title="Toggle light/dark" className="rounded-md border border-card-border px-2.5 py-1.5 text-sm text-foreground/70 hover:text-foreground">
+            {theme === "dark" ? "☾ Dark" : "☀ Light"}
+          </button>
         </div>
         {!active ? <Empty>No projects yet. Create a project in Luma first.</Empty>
           : section === "Dashboard" ? <Dashboard projectId={active} />
@@ -61,7 +74,7 @@ function Stat({ label, value, tone }: { label: string; value: number | string; t
   return (
     <Card><CardContent className="py-3">
       <div className={cn("text-2xl font-semibold", tone)}>{value}</div>
-      <div className="text-xs text-muted">{label}</div>
+      <div className="text-xs text-foreground/60">{label}</div>
     </CardContent></Card>
   );
 }
@@ -88,11 +101,11 @@ function Dashboard({ projectId }: { projectId: string }): JSX.Element {
       <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
         <Card><CardHeader><CardTitle>Autonomous execution</CardTitle></CardHeader><CardContent className="text-sm">
           <div className="flex items-center justify-between"><span>Status</span><StatusChip on={!!orch.data?.config.enabled && !orch.data?.config.paused && !orch.data?.config.emergencyStopped} /></div>
-          <div className="mt-1 flex items-center justify-between text-muted"><span>Concurrency</span><span>{orch.data?.config.maxConcurrentTasks} total · {orch.data?.config.maxConcurrentPerProject}/project</span></div>
+          <div className="mt-1 flex items-center justify-between text-foreground/60"><span>Concurrency</span><span>{orch.data?.config.maxConcurrentTasks} total · {orch.data?.config.maxConcurrentPerProject}/project</span></div>
         </CardContent></Card>
         <Card><CardHeader><CardTitle>Synchronization</CardTitle></CardHeader><CardContent className="text-sm">
-          <div className="flex items-center justify-between"><span>Device</span><span className="text-muted">{sync.data?.deviceId}</span></div>
-          <div className="mt-1 flex items-center justify-between text-muted"><span>Open conflicts</span><span className={sync.data?.openConflicts ? "text-danger-fg" : ""}>{sync.data?.openConflicts ?? 0}</span></div>
+          <div className="flex items-center justify-between"><span>Device</span><span className="text-foreground/60">{sync.data?.deviceId}</span></div>
+          <div className="mt-1 flex items-center justify-between text-foreground/60"><span>Open conflicts</span><span className={sync.data?.openConflicts ? "text-danger-fg" : ""}>{sync.data?.openConflicts ?? 0}</span></div>
         </CardContent></Card>
       </div>
     </div>
@@ -100,7 +113,7 @@ function Dashboard({ projectId }: { projectId: string }): JSX.Element {
 }
 
 function StatusChip({ on }: { on: boolean }): JSX.Element {
-  return <span className={cn("rounded-full px-2 py-0.5 text-xs", on ? "bg-emerald-500/15 text-emerald-600" : "bg-control text-muted")}>{on ? "Running" : "Idle"}</span>;
+  return <span className={cn("rounded-full px-2 py-0.5 text-xs", on ? "bg-emerald-500/15 text-emerald-600" : "bg-control text-foreground/60")}>{on ? "Running" : "Idle"}</span>;
 }
 
 function Backlog({ projectId }: { projectId: string }): JSX.Element {
@@ -121,10 +134,10 @@ function Backlog({ projectId }: { projectId: string }): JSX.Element {
         <div className="space-y-2">
           {items.data.map(i => (
             <Card key={i.id}><CardContent className="flex items-center justify-between py-2.5">
-              <div><div className="text-sm font-medium">{i.title}</div>{i.note && <div className="text-xs text-muted">{i.note}</div>}</div>
+              <div><div className="text-sm font-medium">{i.title}</div>{i.note && <div className="text-xs text-foreground/60">{i.note}</div>}</div>
               <div className="flex items-center gap-2"><PriorityBadge priority={i.priority} />
                 {i.status === "open" ? <Button size="sm" variant="ghost" disabled={convert.isPending} onClick={() => convert.mutate(i.id)}>Convert to task</Button>
-                  : <span className="text-xs text-muted">{i.status}</span>}</div>
+                  : <span className="text-xs text-foreground/60">{i.status}</span>}</div>
             </CardContent></Card>
           ))}
         </div>
@@ -144,7 +157,7 @@ function Scheduler(): JSX.Element {
   if (!q.data) return <Empty>Loading…</Empty>;
   const set = (patch: Partial<ExecutionConfig>) => setDraft({ ...draft, ...patch });
   const num = (label: string, value: number, patch: (n: number) => Partial<ExecutionConfig>) => (
-    <label className="flex items-center justify-between gap-2 text-sm"><span className="text-muted">{label}</span>
+    <label className="flex items-center justify-between gap-2 text-sm"><span className="text-foreground/60">{label}</span>
       <input type="number" value={value} onChange={e => set(patch(Number(e.target.value)))} className="h-8 w-20 rounded-md border border-card-border bg-control px-2 text-right text-sm" /></label>
   );
   return (
@@ -167,19 +180,19 @@ function Scheduler(): JSX.Element {
           {num("Retry max attempts", cfg.retry.maxAttempts, n => ({ retry: { maxAttempts: n } }))}
         </CardContent></Card>
         <Card><CardHeader><CardTitle>Working hours</CardTitle></CardHeader><CardContent className="space-y-2 text-sm">
-          <label className="flex items-center justify-between"><span className="text-muted">Restrict to a window</span>
+          <label className="flex items-center justify-between"><span className="text-foreground/60">Restrict to a window</span>
             <input type="checkbox" checked={cfg.schedule.enabled} onChange={e => set({ schedule: { ...cfg.schedule, enabled: e.target.checked } })} /></label>
-          <label className="flex items-center justify-between gap-2"><span className="text-muted">Start</span>
+          <label className="flex items-center justify-between gap-2"><span className="text-foreground/60">Start</span>
             <input value={cfg.schedule.start} onChange={e => set({ schedule: { ...cfg.schedule, start: e.target.value } })} className="h-8 w-20 rounded-md border border-card-border bg-control px-2 text-sm" /></label>
-          <label className="flex items-center justify-between gap-2"><span className="text-muted">End</span>
+          <label className="flex items-center justify-between gap-2"><span className="text-foreground/60">End</span>
             <input value={cfg.schedule.end} onChange={e => set({ schedule: { ...cfg.schedule, end: e.target.value } })} className="h-8 w-20 rounded-md border border-card-border bg-control px-2 text-sm" /></label>
-          <label className="flex items-center justify-between gap-2"><span className="text-muted">Timezone</span>
+          <label className="flex items-center justify-between gap-2"><span className="text-foreground/60">Timezone</span>
             <input value={cfg.schedule.timezone} onChange={e => set({ schedule: { ...cfg.schedule, timezone: e.target.value } })} className="h-8 w-40 rounded-md border border-card-border bg-control px-2 text-sm" /></label>
         </CardContent></Card>
       </div>
       <div className="mt-3 flex items-center gap-2">
         <Button size="sm" disabled={!draft || save.isPending} onClick={() => save.mutate()}>Save settings</Button>
-        {draft && <span className="text-xs text-muted">Unsaved changes</span>}
+        {draft && <span className="text-xs text-foreground/60">Unsaved changes</span>}
       </div>
     </div>
   );
@@ -195,7 +208,7 @@ function Workers(): JSX.Element {
       {!running.length ? <Empty>No workers are running.</Empty> : (
         <div className="space-y-2">{running.map(e => (
           <Card key={e.id}><CardContent className="flex items-center justify-between py-2.5 text-sm">
-            <div><span className="font-medium">{e.runner}</span> · {e.model || "default"} · {e.environment}<div className="text-xs text-muted">attempt {e.attempt} · branch {e.branch ?? "—"} · started {relativeTime(e.startedAt)}</div></div>
+            <div><span className="font-medium">{e.runner}</span> · {e.model || "default"} · {e.environment}<div className="text-xs text-foreground/60">attempt {e.attempt} · branch {e.branch ?? "—"} · started {relativeTime(e.startedAt)}</div></div>
             <StatusBadge status={"IN_PROGRESS"} />
           </CardContent></Card>
         ))}</div>
@@ -204,8 +217,8 @@ function Workers(): JSX.Element {
       {!history.length ? <Empty>No past executions.</Empty> : (
         <Card><table className="w-full text-sm"><tbody>
           {history.map(e => (
-            <tr key={e.id} className="border-b border-card-border/50"><td className="px-3 py-2">{e.runner}</td><td className="px-3 py-2 text-muted">attempt {e.attempt}</td>
-              <td className="px-3 py-2">{e.status}</td><td className="px-3 py-2 text-xs text-muted">{relativeTime(e.finishedAt ?? e.createdAt)}</td></tr>
+            <tr key={e.id} className="border-b border-card-border/50"><td className="px-3 py-2">{e.runner}</td><td className="px-3 py-2 text-foreground/60">attempt {e.attempt}</td>
+              <td className="px-3 py-2">{e.status}</td><td className="px-3 py-2 text-xs text-foreground/60">{relativeTime(e.finishedAt ?? e.createdAt)}</td></tr>
           ))}
         </tbody></table></Card>
       )}
@@ -223,7 +236,7 @@ function ReviewCenter({ projectId }: { projectId: string }): JSX.Element {
       {!approvals.data?.length ? <Empty>No pending reviews.</Empty> : (
         <div className="space-y-2">{approvals.data.map(a => (
           <Card key={a.id}><CardContent className="py-3">
-            <div className="mb-1 flex items-center gap-2"><span className="text-sm font-medium capitalize">{a.kind.replace(/_/g, " ")}</span>{a.requestedByKind === "session" && <span className="text-xs text-muted">requested by AI</span>}</div>
+            <div className="mb-1 flex items-center gap-2"><span className="text-sm font-medium capitalize">{a.kind.replace(/_/g, " ")}</span>{a.requestedByKind === "session" && <span className="text-xs text-foreground/60">requested by AI</span>}</div>
             <div className="mb-2 text-sm">{a.summary}</div>
             {a.proposedAction && <div className="mb-2 rounded-md bg-control/50 p-2 text-xs">Proposed: {a.proposedAction}</div>}
             <div className="flex gap-2">
@@ -247,8 +260,8 @@ function TechnicalLogs({ projectId }: { projectId: string }): JSX.Element {
       {!logs.data?.length ? <Empty>No technical logs recorded.</Empty> : (
         <div className="space-y-2">{logs.data.map(l => (
           <Card key={l.id}><CardContent className="py-2.5 text-sm">
-            <div className="flex items-center gap-2"><PriorityBadge priority={l.category.toUpperCase().slice(0, 4)} /><span className="font-medium">{l.resource}</span><span className="text-xs text-muted">{l.authorKind === "session" ? "AI" : "human"} · {relativeTime(l.createdAt)}</span></div>
-            <div className="mt-1 text-xs text-muted">{l.reason}</div>
+            <div className="flex items-center gap-2"><PriorityBadge priority={l.category.toUpperCase().slice(0, 4)} /><span className="font-medium">{l.resource}</span><span className="text-xs text-foreground/60">{l.authorKind === "session" ? "AI" : "human"} · {relativeTime(l.createdAt)}</span></div>
+            <div className="mt-1 text-xs text-foreground/60">{l.reason}</div>
             {l.newState && <div className="mt-1 text-xs">→ {l.newState}</div>}
             {l.verification && <div className="mt-1 text-xs text-emerald-600">✓ {l.verification}</div>}
           </CardContent></Card>
@@ -264,10 +277,10 @@ function Deployments({ projectId }: { projectId: string }): JSX.Element {
     <div>
       <SectionTitle title="Deployments" />
       {!deployments.data?.length ? <Empty>No deployments recorded.</Empty> : (
-        <Card><table className="w-full text-sm"><thead className="border-b border-card-border text-left text-xs text-muted"><tr><th className="px-3 py-2">Environment</th><th className="px-3 py-2">Version</th><th className="px-3 py-2">Commit</th><th className="px-3 py-2">Status</th><th className="px-3 py-2">When</th></tr></thead>
+        <Card><table className="w-full text-sm"><thead className="border-b border-card-border text-left text-xs text-foreground/60"><tr><th className="px-3 py-2">Environment</th><th className="px-3 py-2">Version</th><th className="px-3 py-2">Commit</th><th className="px-3 py-2">Status</th><th className="px-3 py-2">When</th></tr></thead>
           <tbody>{deployments.data.map(d => (
             <tr key={d.id} className="border-b border-card-border/50"><td className="px-3 py-2 font-medium">{d.environment}</td><td className="px-3 py-2">{d.version || "—"}</td><td className="px-3 py-2 font-mono text-xs">{d.commitHash.slice(0, 10) || "—"}</td>
-              <td className={cn("px-3 py-2", d.status === "failed" ? "text-danger-fg" : d.status === "succeeded" ? "text-emerald-600" : "")}>{d.status}</td><td className="px-3 py-2 text-xs text-muted">{relativeTime(d.createdAt)}</td></tr>
+              <td className={cn("px-3 py-2", d.status === "failed" ? "text-danger-fg" : d.status === "succeeded" ? "text-emerald-600" : "")}>{d.status}</td><td className="px-3 py-2 text-xs text-foreground/60">{relativeTime(d.createdAt)}</td></tr>
           ))}</tbody></table></Card>
       )}
     </div>
@@ -283,8 +296,8 @@ function Sync(): JSX.Element {
     <div>
       <SectionTitle title="Synchronization" />
       <Card className="mb-3"><CardContent className="py-3 text-sm">
-        <div className="flex items-center justify-between"><span>This device</span><span className="text-muted">{status.data?.deviceId} · seq {status.data?.latestSeq}</span></div>
-        <div className="mt-2 text-xs text-muted">Known devices: {(status.data?.devices ?? []).map(d => `${d.name} (${d.kind})`).join(", ") || "—"}</div>
+        <div className="flex items-center justify-between"><span>This device</span><span className="text-foreground/60">{status.data?.deviceId} · seq {status.data?.latestSeq}</span></div>
+        <div className="mt-2 text-xs text-foreground/60">Known devices: {(status.data?.devices ?? []).map(d => `${d.name} (${d.kind})`).join(", ") || "—"}</div>
       </CardContent></Card>
       <h2 className="mb-2 text-sm font-semibold">Conflicts</h2>
       {!conflicts.data?.length ? <Empty>No conflicts. Everything is in sync.</Empty> : (
@@ -292,8 +305,8 @@ function Sync(): JSX.Element {
           <Card key={c.id}><CardContent className="py-3 text-sm">
             <div className="mb-1 font-medium">{c.entityType} · {c.entityId.slice(0, 8)}</div>
             <div className="grid grid-cols-2 gap-2 text-xs">
-              <div className="rounded-md bg-control/50 p-2"><div className="mb-1 text-muted">Local (rev {c.localRevision})</div><pre className="whitespace-pre-wrap">{(c.localPayload ?? "deleted").slice(0, 300)}</pre></div>
-              <div className="rounded-md bg-control/50 p-2"><div className="mb-1 text-muted">Remote (rev {c.remoteRevision})</div><pre className="whitespace-pre-wrap">{(c.remotePayload ?? "deleted").slice(0, 300)}</pre></div>
+              <div className="rounded-md bg-control/50 p-2"><div className="mb-1 text-foreground/60">Local (rev {c.localRevision})</div><pre className="whitespace-pre-wrap">{(c.localPayload ?? "deleted").slice(0, 300)}</pre></div>
+              <div className="rounded-md bg-control/50 p-2"><div className="mb-1 text-foreground/60">Remote (rev {c.remoteRevision})</div><pre className="whitespace-pre-wrap">{(c.remotePayload ?? "deleted").slice(0, 300)}</pre></div>
             </div>
             <div className="mt-2 flex gap-2"><Button size="sm" onClick={() => resolve.mutate({ id: c.id, choice: "local" })}>Keep local</Button><Button size="sm" variant="ghost" onClick={() => resolve.mutate({ id: c.id, choice: "remote" })}>Take remote</Button></div>
           </CardContent></Card>
@@ -315,12 +328,12 @@ function NotificationBell(): JSX.Element {
       </button>
       {open && (
         <div className="absolute right-0 z-30 mt-1 w-80 rounded-lg border border-card-border bg-card p-2 shadow-soft">
-          <div className="mb-1 flex items-center justify-between"><span className="text-xs font-semibold">Notifications</span><button className="text-xs text-muted hover:text-foreground" onClick={() => readAll.mutate()}>Mark all read</button></div>
+          <div className="mb-1 flex items-center justify-between"><span className="text-xs font-semibold">Notifications</span><button className="text-xs text-foreground/60 hover:text-foreground" onClick={() => readAll.mutate()}>Mark all read</button></div>
           <div className="max-h-80 space-y-1 overflow-y-auto">
-            {!notifications.data?.notifications.length ? <div className="p-3 text-center text-xs text-muted">Nothing yet.</div>
+            {!notifications.data?.notifications.length ? <div className="p-3 text-center text-xs text-foreground/60">Nothing yet.</div>
               : notifications.data.notifications.slice(0, 20).map(n => (
                 <div key={n.id} className={cn("rounded-md p-2 text-xs", n.status === "unread" ? "bg-control/60" : "")}>
-                  <div className="font-medium">{n.title}</div><div className="text-muted">{n.body}</div><div className="mt-0.5 text-[10px] text-muted">{relativeTime(n.createdAt)}</div>
+                  <div className="font-medium">{n.title}</div><div className="text-foreground/60">{n.body}</div><div className="mt-0.5 text-[10px] text-foreground/60">{relativeTime(n.createdAt)}</div>
                 </div>
               ))}
           </div>

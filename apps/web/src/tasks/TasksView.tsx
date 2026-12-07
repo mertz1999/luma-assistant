@@ -27,7 +27,7 @@ export function TasksView({ projectId }: { projectId: string }): JSX.Element {
         <div className="flex items-center gap-2">
           <div className="flex rounded-md border border-card-border">
             {(["table", "kanban"] as const).map(v => (
-              <button key={v} onClick={() => setView(v)} className={cn("px-3 py-1 text-xs capitalize", view === v ? "bg-control-hover text-foreground" : "text-muted")}>{v}</button>
+              <button key={v} onClick={() => setView(v)} className={cn("px-3 py-1 text-xs capitalize", view === v ? "bg-control-hover text-foreground" : "text-foreground/60")}>{v}</button>
             ))}
           </div>
           <Button size="sm" onClick={() => setCreating(true)}>New task</Button>
@@ -59,19 +59,19 @@ function TaskTable({ tasks, onOpen }: { tasks: Task[]; onOpen: (id: string) => v
   return (
     <Card>
       <table className="w-full text-sm">
-        <thead className="border-b border-card-border text-left text-xs text-muted">
+        <thead className="border-b border-card-border text-left text-xs text-foreground/60">
           <tr><th className="px-3 py-2">#</th><th className="px-3 py-2">Title</th><th className="px-3 py-2">Priority</th><th className="px-3 py-2">Status</th><th className="px-3 py-2">Runner</th><th className="px-3 py-2">Progress</th><th className="px-3 py-2">Updated</th></tr>
         </thead>
         <tbody>
           {tasks.map(t => (
             <tr key={t.id} onClick={() => onOpen(t.id)} className="cursor-pointer border-b border-card-border/60 hover:bg-control-hover/50">
-              <td className="px-3 py-2 font-mono text-xs text-muted">{t.seq}</td>
+              <td className="px-3 py-2 font-mono text-xs text-foreground/60">{t.seq}</td>
               <td className="px-3 py-2 font-medium">{t.title}{t.blocker ? <span className="ml-2 text-xs text-danger-fg">⚠ {t.blocker}</span> : null}</td>
               <td className="px-3 py-2"><PriorityBadge priority={t.priority} /></td>
               <td className="px-3 py-2"><StatusBadge status={t.status} /></td>
-              <td className="px-3 py-2 text-xs text-muted">{t.assignedRunner}</td>
+              <td className="px-3 py-2 text-xs text-foreground/60">{t.assignedRunner}</td>
               <td className="px-3 py-2"><div className="h-1.5 w-20 rounded-full bg-control"><div className="h-full rounded-full bg-brand" style={{ width: `${t.progress}%` }} /></div></td>
-              <td className="px-3 py-2 text-xs text-muted">{relativeTime(t.updatedAt)}</td>
+              <td className="px-3 py-2 text-xs text-foreground/60">{relativeTime(t.updatedAt)}</td>
             </tr>
           ))}
         </tbody>
@@ -87,18 +87,18 @@ function Kanban({ tasks, onOpen }: { tasks: Task[]; onOpen: (id: string) => void
         const items = tasks.filter(t => t.status === col);
         return (
           <div key={col} className="w-60 shrink-0">
-            <div className="mb-2 flex items-center justify-between"><StatusBadge status={col} /><span className="text-xs text-muted">{items.length}</span></div>
+            <div className="mb-2 flex items-center justify-between"><StatusBadge status={col} /><span className="text-xs text-foreground/60">{items.length}</span></div>
             <div className="space-y-2">
               {items.map(t => (
                 <Card key={t.id} className="cursor-pointer hover:border-foreground/30" onClick={() => onOpen(t.id)}>
                   <CardContent className="p-2.5">
-                    <div className="mb-1 flex items-center justify-between"><span className="font-mono text-[10px] text-muted">#{t.seq}</span><PriorityBadge priority={t.priority} /></div>
+                    <div className="mb-1 flex items-center justify-between"><span className="font-mono text-[10px] text-foreground/60">#{t.seq}</span><PriorityBadge priority={t.priority} /></div>
                     <div className="text-sm font-medium leading-snug">{t.title}</div>
                     {t.blocker ? <div className="mt-1 text-xs text-danger-fg">⚠ {t.blocker}</div> : null}
                   </CardContent>
                 </Card>
               ))}
-              {!items.length && <div className="rounded-md border border-dashed border-card-border/60 p-3 text-center text-[11px] text-muted">—</div>}
+              {!items.length && <div className="rounded-md border border-dashed border-card-border/60 p-3 text-center text-[11px] text-foreground/60">—</div>}
             </div>
           </div>
         );
@@ -144,11 +144,11 @@ function TaskDetail({ projectId, taskId, onClose, onChanged }: { projectId: stri
         {!t ? <Empty>Loading…</Empty> : (
           <>
             <div className="mb-3 flex items-start justify-between">
-              <div><div className="font-mono text-xs text-muted">#{t.seq}</div><h2 className="text-base font-semibold">{t.title}</h2></div>
+              <div><div className="font-mono text-xs text-foreground/60">#{t.seq}</div><h2 className="text-base font-semibold">{t.title}</h2></div>
               <Button size="sm" variant="ghost" onClick={onClose}>Close</Button>
             </div>
             <div className="mb-3 flex flex-wrap items-center gap-2"><StatusBadge status={t.status} /><PriorityBadge priority={t.priority} />
-              <span className="text-xs text-muted">review: {t.reviewStatus} · deploy: {t.deploymentStatus} · {t.progress}%</span></div>
+              <span className="text-xs text-foreground/60">review: {t.reviewStatus} · deploy: {t.deploymentStatus} · {t.progress}%</span></div>
             {t.blocker && <div className="mb-3 rounded-md border border-danger-fg/30 bg-danger-bg/40 p-2 text-xs text-danger-fg">Blocked: {t.blocker}</div>}
 
             <div className="mb-3 flex items-center gap-2">
@@ -167,10 +167,10 @@ function TaskDetail({ projectId, taskId, onClose, onChanged }: { projectId: stri
                 {(history.data ?? []).map(h => (
                   <div key={h.id} className="flex items-center justify-between border-b border-card-border/40 py-1">
                     <span>{h.kind === "status" ? `→ ${h.toStatus.replace(/_/g, " ")}` : h.kind}{h.note ? ` · ${h.note.slice(0, 60)}` : ""}</span>
-                    <span className="text-muted">{h.actor.kind === "session" ? "AI" : "human"} · {relativeTime(h.createdAt)}</span>
+                    <span className="text-foreground/60">{h.actor.kind === "session" ? "AI" : "human"} · {relativeTime(h.createdAt)}</span>
                   </div>
                 ))}
-                {!history.data?.length && <span className="text-muted">No history.</span>}
+                {!history.data?.length && <span className="text-foreground/60">No history.</span>}
               </div>
             </Section>
           </>
@@ -181,5 +181,5 @@ function TaskDetail({ projectId, taskId, onClose, onChanged }: { projectId: stri
 }
 
 function Section({ label, children }: { label: string; children: React.ReactNode }): JSX.Element {
-  return <div className="mb-3"><div className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted">{label}</div>{children}</div>;
+  return <div className="mb-3"><div className="mb-1 text-xs font-semibold uppercase tracking-wide text-foreground/60">{label}</div>{children}</div>;
 }

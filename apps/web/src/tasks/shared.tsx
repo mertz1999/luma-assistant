@@ -18,11 +18,11 @@ export function useTaskSystemLiveUpdates(): void {
 }
 
 const STATUS_TONE: Partial<Record<TaskStatus, string>> = {
-  BACKLOG: "text-muted", READY: "text-foreground/70", QUEUED: "text-brand", IN_PROGRESS: "text-brand",
+  BACKLOG: "text-foreground/60", READY: "text-foreground/70", QUEUED: "text-brand", IN_PROGRESS: "text-brand",
   TESTING: "text-accent", AI_REVIEW: "text-accent", NEEDS_HUMAN_REVIEW: "text-accent",
   CHANGES_REQUESTED: "text-accent", BLOCKED: "text-danger-fg", COMPLETED: "text-emerald-600",
   DEPLOYING: "text-brand", DEPLOYED: "text-emerald-600", FAILED: "text-danger-fg",
-  PAUSED: "text-muted", CANCELLED: "text-muted", ROLLED_BACK: "text-danger-fg",
+  PAUSED: "text-foreground/60", CANCELLED: "text-foreground/60", ROLLED_BACK: "text-danger-fg",
 };
 export function StatusBadge({ status }: { status: TaskStatus }): JSX.Element {
   return <Badge className={cn("border-current/30", STATUS_TONE[status] ?? "text-foreground/70")}>{status.replace(/_/g, " ")}</Badge>;
@@ -30,7 +30,7 @@ export function StatusBadge({ status }: { status: TaskStatus }): JSX.Element {
 
 const PRIORITY_TONE: Record<string, string> = {
   P0: "text-danger-fg border-danger-fg/40", P1: "text-accent border-accent/40", P2: "text-foreground/70",
-  P3: "text-muted", P4: "text-muted",
+  P3: "text-foreground/60", P4: "text-foreground/60",
 };
 export function PriorityBadge({ priority }: { priority: string }): JSX.Element {
   return <Badge className={cn(PRIORITY_TONE[priority] ?? "")}>{priority}</Badge>;
@@ -55,7 +55,7 @@ export const KANBAN_COLUMNS: TaskStatus[] = ["BACKLOG", "READY", "QUEUED", "IN_P
 export const PRIORITIES = ["P0", "P1", "P2", "P3", "P4"] as const;
 
 export function Empty({ children }: { children: React.ReactNode }): JSX.Element {
-  return <div className="rounded-lg border border-dashed border-card-border p-6 text-center text-sm text-muted">{children}</div>;
+  return <div className="rounded-lg border border-dashed border-card-border p-6 text-center text-sm text-foreground/60">{children}</div>;
 }
 
 export function SectionTitle({ title, actions }: { title: string; actions?: React.ReactNode }): JSX.Element {
