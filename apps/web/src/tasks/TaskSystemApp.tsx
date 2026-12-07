@@ -163,10 +163,22 @@ function Scheduler(): JSX.Element {
   return (
     <div>
       <SectionTitle title="Scheduler" actions={
-        <div className="flex gap-2">
-          <Button size="sm" variant={cfg.enabled ? "ghost" : "primary"} onClick={() => action.mutate(cfg.enabled ? "disable" : "enable")}>{cfg.enabled ? "Disable" : "Enable"}</Button>
-          <Button size="sm" variant="ghost" onClick={() => action.mutate(cfg.paused ? "resume" : "pause")}>{cfg.paused ? "Resume" : "Pause"}</Button>
-          <Button size="sm" variant="danger" onClick={() => action.mutate(cfg.emergencyStopped ? "clear-emergency-stop" : "emergency-stop")}>{cfg.emergencyStopped ? "Clear e-stop" : "Emergency stop"}</Button>
+        <div className="flex items-center gap-3">
+          <span className={cn("flex items-center gap-1.5 text-xs", cfg.enabled ? "text-emerald-600" : "text-foreground/60")}>
+            <span className={cn("h-2 w-2 rounded-full", cfg.enabled ? "bg-emerald-500" : "bg-foreground/30")} />
+            {cfg.enabled ? "Running" : "Stopped"}
+          </span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={cfg.enabled}
+            disabled={action.isPending}
+            onClick={() => action.mutate(cfg.enabled ? "disable" : "enable")}
+            title={cfg.enabled ? "Stop autonomous execution" : "Start autonomous execution"}
+            className={cn("relative inline-flex h-6 w-11 items-center rounded-full transition disabled:opacity-50", cfg.enabled ? "bg-emerald-500" : "bg-control-hover")}
+          >
+            <span className={cn("inline-block h-5 w-5 transform rounded-full bg-white shadow transition", cfg.enabled ? "translate-x-5" : "translate-x-0.5")} />
+          </button>
         </div>
       } />
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
