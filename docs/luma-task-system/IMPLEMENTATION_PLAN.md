@@ -163,9 +163,15 @@ Mapped from the current repository (branch `feature/luma-task-system`, forked of
       status/health/rollback). MCP + REST.
 - [ ] Review Center UI + project deployment config + CI/CD integration (Phase 13 + follow-up).
 
-### Phase 13 — UI  `[ ]`
-- [ ] Dashboard, Tasks (table/kanban/project/priority/calendar), Backlog, Scheduler,
-      Active Workers, Review Center, Technical Logs, Deployments, Sync Settings; SSE live.
+### Phase 13 — UI  `[~]`
+- [x] Self-contained Task System surface at `#/tasks` (`apps/web/src/tasks/`), reusing the Luma
+      design tokens + Button/Card/Badge + `request` client + SSE. Sections: Dashboard, Tasks
+      (table + kanban + detail drawer + create + status/run-now), Backlog (add/convert),
+      Scheduler (full orchestrator config + enable/pause/emergency-stop), Active Workers,
+      Review Center (approve/reject/request-changes), Technical Logs (search), Deployments,
+      Sync (devices + conflict resolve), plus a live notification bell. Web typecheck + build green.
+- [ ] Calendar view, in-UI spec editing, and a launcher entry in the main workspace nav
+      (currently reached via `#/tasks`) are follow-ups.
 
 ### Phase 14 — Notifications  `[ ]`
 - [ ] `notifications` table; Telegram + in-app; dedupe; daily summaries.

@@ -1,0 +1,68 @@
+import { useEffect } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { Badge } from "@/components/ui/badge";
+import { cn } from "@/lib/utils";
+import type { TaskStatus } from "@luma/shared";
+
+// Live updates: the server already broadcasts task/knowledge/notification/sync events over the
+// shared SSE stream. We refetch task-system queries when any of them arrive.
+const TASK_EVENTS = new Set(["task.updated", "knowledge.updated", "notification.created", "sync.updated", "project.updated", "repository.updated", "run.completed", "run.failed", "run.started"]);
+export function useTaskSystemLiveUpdates(): void {
+  const client = useQueryClient();
+  useEffect(() => {
+    const source = new EventSource("/api/events");
+    const refresh = () => client.invalidateQueries({ queryKey: ["tasks"] });
+    for (const kind of TASK_EVENTS) source.addEventListener(kind, refresh);
+    return () => source.close();
+  }, [client]);
+}
+
+const STATUS_TONE: Partial<Record<TaskStatus, string>> = {
+  BACKLOG: "text-muted", READY: "text-foreground/70", QUEUED: "text-brand", IN_PROGRESS: "text-brand",
+  TESTING: "text-accent", AI_REVIEW: "text-accent", NEEDS_HUMAN_REVIEW: "text-accent",
+  CHANGES_REQUESTED: "text-accent", BLOCKED: "text-danger-fg", COMPLETED: "text-emerald-600",
+  DEPLOYING: "text-brand", DEPLOYED: "text-emerald-600", FAILED: "text-danger-fg",
+  PAUSED: "text-muted", CANCELLED: "text-muted", ROLLED_BACK: "text-danger-fg",
+};
+export function StatusBadge({ status }: { status: TaskStatus }): JSX.Element {
+  return <Badge className={cn("border-current/30", STATUS_TONE[status] ?? "text-foreground/70")}>{status.replace(/_/g, " ")}</Badge>;
+}
+
+const PRIORITY_TONE: Record<string, string> = {
+  P0: "text-danger-fg border-danger-fg/40", P1: "text-accent border-accent/40", P2: "text-foreground/70",
+  P3: "text-muted", P4: "text-muted",
+};
+export function PriorityBadge({ priority }: { priority: string }): JSX.Element {
+  return <Badge className={cn(PRIORITY_TONE[priority] ?? "")}>{priority}</Badge>;
+}
+
+export function relativeTime(ms: number | null | undefined): string {
+  if (!ms) return "—";
+  const diff = Date.now() - ms;
+  const mins = Math.round(diff / 60000);
+  if (Math.abs(mins) < 1) return "just now";
+  if (Math.abs(mins) < 60) return `${mins}m ago`;
+  const hours = Math.round(mins / 60);
+  if (Math.abs(hours) < 24) return `${hours}h ago`;
+  return new Date(ms).toLocaleDateString();
+}
+
+export const TASK_STATUSES: TaskStatus[] = [
+  "BACKLOG", "READY", "QUEUED", "IN_PROGRESS", "TESTING", "AI_REVIEW", "NEEDS_HUMAN_REVIEW",
+  "CHANGES_REQUESTED", "BLOCKED", "COMPLETED", "DEPLOYING", "DEPLOYED", "FAILED", "PAUSED", "CANCELLED", "ROLLED_BACK",
+];
+export const KANBAN_COLUMNS: TaskStatus[] = ["BACKLOG", "READY", "QUEUED", "IN_PROGRESS", "NEEDS_HUMAN_REVIEW", "COMPLETED", "DEPLOYED", "FAILED"];
+export const PRIORITIES = ["P0", "P1", "P2", "P3", "P4"] as const;
+
+export function Empty({ children }: { children: React.ReactNode }): JSX.Element {
+  return <div className="rounded-lg border border-dashed border-card-border p-6 text-center text-sm text-muted">{children}</div>;
+}
+
+export function SectionTitle({ title, actions }: { title: string; actions?: React.ReactNode }): JSX.Element {
+  return (
+    <div className="mb-3 flex items-center justify-between">
+      <h1 className="text-base font-semibold text-foreground">{title}</h1>
+      {actions}
+    </div>
+  );
+}

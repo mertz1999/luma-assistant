@@ -1,5 +1,31 @@
 # Luma Task System — Changelog
 
+## Phase 13 — User interface ✅ (first full surface)
+
+**Completed functionality**
+- A self-contained Task System UI under `apps/web/src/tasks/`, mounted at `#/tasks` via a hash
+  route in `main.tsx` (same app shell, design tokens, `request` client and `/api/events` SSE), so
+  it ships without destabilising the 308 KB `App.tsx`.
+- Sections, all wired to the real REST API (no mock data): **Dashboard** (live status counts +
+  orchestrator + sync), **Tasks** (table + kanban + detail drawer with spec/acceptance/history,
+  status transitions, run-now, create), **Backlog** (add + convert-to-task), **Scheduler** (full
+  `ExecutionConfig` editor + enable/disable/pause/resume/emergency-stop), **Active Workers**
+  (running + recent executions), **Review Center** (approve/request-changes/reject — human
+  actions), **Technical Logs** (search), **Deployments**, **Sync** (devices + conflict resolve),
+  plus a **notification bell** with unread badge and mark-all-read.
+- Live updates: a single `EventSource` invalidates task-system queries on
+  task/knowledge/notification/sync/run events.
+
+**Files** — `apps/web/src/tasks/{api.ts,shared.tsx,TasksView.tsx,TaskSystemApp.tsx}` (new);
+`apps/web/src/main.tsx` (hash-routed mount); `docs/luma-task-system/USER_GUIDE.md` (new).
+
+**Test results** — web `tsc --noEmit` clean; `vite build` succeeds; full workspace typecheck +
+build green; server suite still **77/77**.
+
+**Known issues / remaining** — Calendar view, in-UI spec editing, and a launcher button in the
+main workspace nav (currently reached via `#/tasks`) are follow-ups. Component-level tests are not
+added (the app has no component test harness); verification is typecheck + production build.
+
 ## Phase 9 — Desktop ⇄ Cloud synchronization ✅ (engine + protocol)
 
 **Completed functionality** (schema v8)

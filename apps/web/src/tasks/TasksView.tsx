@@ -1,0 +1,185 @@
+import { useState } from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import { cn } from "@/lib/utils";
+import type { Task, TaskStatus } from "@luma/shared";
+import { taskApi } from "./api";
+import { StatusBadge, PriorityBadge, TASK_STATUSES, KANBAN_COLUMNS, PRIORITIES, relativeTime, Empty, SectionTitle } from "./shared";
+
+export function TasksView({ projectId }: { projectId: string }): JSX.Element {
+  const client = useQueryClient();
+  const [view, setView] = useState<"table" | "kanban">("table");
+  const [statusFilter, setStatusFilter] = useState("");
+  const [query, setQuery] = useState("");
+  const [selected, setSelected] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+
+  const params: Record<string, string> = {};
+  if (statusFilter) params.status = statusFilter;
+  if (query) params.q = query;
+  const tasks = useQuery({ queryKey: ["tasks", "list", projectId, params], queryFn: () => taskApi.listTasks(projectId, params) });
+  const invalidate = () => client.invalidateQueries({ queryKey: ["tasks"] });
+
+  return (
+    <div>
+      <SectionTitle title="Tasks" actions={
+        <div className="flex items-center gap-2">
+          <div className="flex rounded-md border border-card-border">
+            {(["table", "kanban"] as const).map(v => (
+              <button key={v} onClick={() => setView(v)} className={cn("px-3 py-1 text-xs capitalize", view === v ? "bg-control-hover text-foreground" : "text-muted")}>{v}</button>
+            ))}
+          </div>
+          <Button size="sm" onClick={() => setCreating(true)}>New task</Button>
+        </div>
+      } />
+
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search title/spec…" className="h-8 w-56 rounded-md border border-card-border bg-control px-2 text-sm" />
+        <select value={statusFilter} onChange={e => setStatusFilter(e.target.value)} className="h-8 rounded-md border border-card-border bg-control px-2 text-sm">
+          <option value="">All statuses</option>
+          {TASK_STATUSES.map(s => <option key={s} value={s}>{s.replace(/_/g, " ")}</option>)}
+        </select>
+      </div>
+
+      {creating && <CreateTask projectId={projectId} onDone={() => { setCreating(false); invalidate(); }} />}
+
+      {tasks.isLoading ? <Empty>Loading…</Empty>
+        : !tasks.data?.length ? <Empty>No tasks yet. Create one to get started.</Empty>
+        : view === "table"
+          ? <TaskTable tasks={tasks.data} onOpen={setSelected} />
+          : <Kanban tasks={tasks.data} onOpen={setSelected} />}
+
+      {selected && <TaskDetail projectId={projectId} taskId={selected} onClose={() => setSelected(null)} onChanged={invalidate} />}
+    </div>
+  );
+}
+
+function TaskTable({ tasks, onOpen }: { tasks: Task[]; onOpen: (id: string) => void }): JSX.Element {
+  return (
+    <Card>
+      <table className="w-full text-sm">
+        <thead className="border-b border-card-border text-left text-xs text-muted">
+          <tr><th className="px-3 py-2">#</th><th className="px-3 py-2">Title</th><th className="px-3 py-2">Priority</th><th className="px-3 py-2">Status</th><th className="px-3 py-2">Runner</th><th className="px-3 py-2">Progress</th><th className="px-3 py-2">Updated</th></tr>
+        </thead>
+        <tbody>
+          {tasks.map(t => (
+            <tr key={t.id} onClick={() => onOpen(t.id)} className="cursor-pointer border-b border-card-border/60 hover:bg-control-hover/50">
+              <td className="px-3 py-2 font-mono text-xs text-muted">{t.seq}</td>
+              <td className="px-3 py-2 font-medium">{t.title}{t.blocker ? <span className="ml-2 text-xs text-danger-fg">⚠ {t.blocker}</span> : null}</td>
+              <td className="px-3 py-2"><PriorityBadge priority={t.priority} /></td>
+              <td className="px-3 py-2"><StatusBadge status={t.status} /></td>
+              <td className="px-3 py-2 text-xs text-muted">{t.assignedRunner}</td>
+              <td className="px-3 py-2"><div className="h-1.5 w-20 rounded-full bg-control"><div className="h-full rounded-full bg-brand" style={{ width: `${t.progress}%` }} /></div></td>
+              <td className="px-3 py-2 text-xs text-muted">{relativeTime(t.updatedAt)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </Card>
+  );
+}
+
+function Kanban({ tasks, onOpen }: { tasks: Task[]; onOpen: (id: string) => void }): JSX.Element {
+  return (
+    <div className="flex gap-3 overflow-x-auto pb-2">
+      {KANBAN_COLUMNS.map(col => {
+        const items = tasks.filter(t => t.status === col);
+        return (
+          <div key={col} className="w-60 shrink-0">
+            <div className="mb-2 flex items-center justify-between"><StatusBadge status={col} /><span className="text-xs text-muted">{items.length}</span></div>
+            <div className="space-y-2">
+              {items.map(t => (
+                <Card key={t.id} className="cursor-pointer hover:border-foreground/30" onClick={() => onOpen(t.id)}>
+                  <CardContent className="p-2.5">
+                    <div className="mb-1 flex items-center justify-between"><span className="font-mono text-[10px] text-muted">#{t.seq}</span><PriorityBadge priority={t.priority} /></div>
+                    <div className="text-sm font-medium leading-snug">{t.title}</div>
+                    {t.blocker ? <div className="mt-1 text-xs text-danger-fg">⚠ {t.blocker}</div> : null}
+                  </CardContent>
+                </Card>
+              ))}
+              {!items.length && <div className="rounded-md border border-dashed border-card-border/60 p-3 text-center text-[11px] text-muted">—</div>}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function CreateTask({ projectId, onDone }: { projectId: string; onDone: () => void }): JSX.Element {
+  const [title, setTitle] = useState("");
+  const [priority, setPriority] = useState("P2");
+  const [spec, setSpec] = useState("");
+  const create = useMutation({ mutationFn: () => taskApi.createTask(projectId, { title, priority: priority as never, spec }), onSuccess: onDone });
+  return (
+    <Card className="mb-3">
+      <CardContent className="space-y-2">
+        <input autoFocus value={title} onChange={e => setTitle(e.target.value)} placeholder="Task title" className="h-9 w-full rounded-md border border-card-border bg-control px-2 text-sm" />
+        <textarea value={spec} onChange={e => setSpec(e.target.value)} placeholder="Specification (Markdown)…" rows={3} className="w-full rounded-md border border-card-border bg-control px-2 py-1.5 text-sm" />
+        <div className="flex items-center gap-2">
+          <select value={priority} onChange={e => setPriority(e.target.value)} className="h-8 rounded-md border border-card-border bg-control px-2 text-sm">{PRIORITIES.map(p => <option key={p} value={p}>{p}</option>)}</select>
+          <Button size="sm" disabled={!title.trim() || create.isPending} onClick={() => create.mutate()}>Create</Button>
+          <Button size="sm" variant="ghost" onClick={onDone}>Cancel</Button>
+          {create.isError && <span className="text-xs text-danger-fg">{(create.error as Error).message}</span>}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+function TaskDetail({ projectId, taskId, onClose, onChanged }: { projectId: string; taskId: string; onClose: () => void; onChanged: () => void }): JSX.Element {
+  const client = useQueryClient();
+  const task = useQuery({ queryKey: ["tasks", "detail", projectId, taskId], queryFn: () => taskApi.getTask(projectId, taskId) });
+  const history = useQuery({ queryKey: ["tasks", "history", projectId, taskId], queryFn: () => taskApi.taskHistory(projectId, taskId) });
+  const [status, setStatus] = useState<TaskStatus | "">("");
+  const refresh = () => { client.invalidateQueries({ queryKey: ["tasks"] }); onChanged(); };
+  const setStatusM = useMutation({ mutationFn: (s: TaskStatus) => taskApi.updateTaskStatus(projectId, taskId, s, "Set from Review/Tasks UI"), onSuccess: refresh });
+  const runNow = useMutation({ mutationFn: () => taskApi.runTaskNow(projectId, taskId), onSuccess: refresh });
+
+  const t = task.data;
+  return (
+    <div className="fixed inset-0 z-40 flex justify-end bg-black/30" onClick={onClose}>
+      <div className="h-full w-full max-w-xl overflow-y-auto border-l border-card-border bg-card p-4 shadow-soft animate-slide-in" onClick={e => e.stopPropagation()}>
+        {!t ? <Empty>Loading…</Empty> : (
+          <>
+            <div className="mb-3 flex items-start justify-between">
+              <div><div className="font-mono text-xs text-muted">#{t.seq}</div><h2 className="text-base font-semibold">{t.title}</h2></div>
+              <Button size="sm" variant="ghost" onClick={onClose}>Close</Button>
+            </div>
+            <div className="mb-3 flex flex-wrap items-center gap-2"><StatusBadge status={t.status} /><PriorityBadge priority={t.priority} />
+              <span className="text-xs text-muted">review: {t.reviewStatus} · deploy: {t.deploymentStatus} · {t.progress}%</span></div>
+            {t.blocker && <div className="mb-3 rounded-md border border-danger-fg/30 bg-danger-bg/40 p-2 text-xs text-danger-fg">Blocked: {t.blocker}</div>}
+
+            <div className="mb-3 flex items-center gap-2">
+              <select value={status} onChange={e => setStatus(e.target.value as TaskStatus)} className="h-8 rounded-md border border-card-border bg-control px-2 text-sm">
+                <option value="">Change status…</option>{TASK_STATUSES.map(s => <option key={s} value={s}>{s.replace(/_/g, " ")}</option>)}
+              </select>
+              <Button size="sm" disabled={!status || setStatusM.isPending} onClick={() => status && setStatusM.mutate(status)}>Apply</Button>
+              <Button size="sm" variant="soft" disabled={runNow.isPending} onClick={() => runNow.mutate()}>Run now</Button>
+            </div>
+            {(setStatusM.isError || runNow.isError) && <div className="mb-2 text-xs text-danger-fg">{((setStatusM.error || runNow.error) as Error)?.message}</div>}
+
+            <Section label="Specification"><pre className="whitespace-pre-wrap rounded-md bg-control/50 p-2 text-xs">{t.spec || "—"}</pre></Section>
+            <Section label="Acceptance criteria"><pre className="whitespace-pre-wrap rounded-md bg-control/50 p-2 text-xs">{t.acceptanceCriteria || "—"}</pre></Section>
+            <Section label="History">
+              <div className="space-y-1 text-xs">
+                {(history.data ?? []).map(h => (
+                  <div key={h.id} className="flex items-center justify-between border-b border-card-border/40 py-1">
+                    <span>{h.kind === "status" ? `→ ${h.toStatus.replace(/_/g, " ")}` : h.kind}{h.note ? ` · ${h.note.slice(0, 60)}` : ""}</span>
+                    <span className="text-muted">{h.actor.kind === "session" ? "AI" : "human"} · {relativeTime(h.createdAt)}</span>
+                  </div>
+                ))}
+                {!history.data?.length && <span className="text-muted">No history.</span>}
+              </div>
+            </Section>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Section({ label, children }: { label: string; children: React.ReactNode }): JSX.Element {
+  return <div className="mb-3"><div className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted">{label}</div>{children}</div>;
+}

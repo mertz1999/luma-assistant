@@ -1,0 +1,331 @@
+import { useState } from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { cn } from "@/lib/utils";
+import type { ExecutionConfig } from "@luma/shared";
+import { taskApi } from "./api";
+import { TasksView } from "./TasksView";
+import { StatusBadge, PriorityBadge, relativeTime, Empty, SectionTitle, useTaskSystemLiveUpdates } from "./shared";
+
+const SECTIONS = ["Dashboard", "Tasks", "Backlog", "Scheduler", "Active Workers", "Review Center", "Technical Logs", "Deployments", "Sync"] as const;
+type Section = (typeof SECTIONS)[number];
+
+export function TaskSystemApp(): JSX.Element {
+  useTaskSystemLiveUpdates();
+  const [section, setSection] = useState<Section>("Dashboard");
+  const projects = useQuery({ queryKey: ["tasks", "projects"], queryFn: taskApi.listProjects });
+  const [projectId, setProjectId] = useState<string>("");
+  const notifications = useQuery({ queryKey: ["tasks", "notifications"], queryFn: () => taskApi.notifications(), refetchInterval: 30000 });
+
+  const active = projectId || projects.data?.[0]?.id || "";
+
+  return (
+    <div className="flex h-screen bg-background text-foreground">
+      <aside className="flex w-52 shrink-0 flex-col border-r border-card-border p-3">
+        <a href="#/" className="mb-4 text-xs text-muted hover:text-foreground">← Back to Luma</a>
+        <div className="mb-2 text-sm font-semibold">Task System</div>
+        <nav className="space-y-0.5">
+          {SECTIONS.map(s => (
+            <button key={s} onClick={() => setSection(s)} className={cn("w-full rounded-md px-2.5 py-1.5 text-left text-sm", section === s ? "bg-control-hover font-medium text-foreground" : "text-muted hover:text-foreground")}>
+              {s}
+              {s === "Review Center" && notifications.data?.unread ? <span className="ml-1 rounded-full bg-accent px-1.5 text-[10px] text-white">{notifications.data.unread}</span> : null}
+            </button>
+          ))}
+        </nav>
+      </aside>
+
+      <main className="flex-1 overflow-y-auto p-5">
+        <div className="mb-4 flex items-center gap-3">
+          <select value={active} onChange={e => setProjectId(e.target.value)} className="h-8 rounded-md border border-card-border bg-control px-2 text-sm">
+            {(projects.data ?? []).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+          <NotificationBell />
+        </div>
+        {!active ? <Empty>No projects yet. Create a project in Luma first.</Empty>
+          : section === "Dashboard" ? <Dashboard projectId={active} />
+          : section === "Tasks" ? <TasksView projectId={active} />
+          : section === "Backlog" ? <Backlog projectId={active} />
+          : section === "Scheduler" ? <Scheduler />
+          : section === "Active Workers" ? <Workers />
+          : section === "Review Center" ? <ReviewCenter projectId={active} />
+          : section === "Technical Logs" ? <TechnicalLogs projectId={active} />
+          : section === "Deployments" ? <Deployments projectId={active} />
+          : <Sync />}
+      </main>
+    </div>
+  );
+}
+
+function Stat({ label, value, tone }: { label: string; value: number | string; tone?: string }): JSX.Element {
+  return (
+    <Card><CardContent className="py-3">
+      <div className={cn("text-2xl font-semibold", tone)}>{value}</div>
+      <div className="text-xs text-muted">{label}</div>
+    </CardContent></Card>
+  );
+}
+
+function Dashboard({ projectId }: { projectId: string }): JSX.Element {
+  const tasks = useQuery({ queryKey: ["tasks", "list", projectId, { includeArchived: "1" }], queryFn: () => taskApi.listTasks(projectId, { includeArchived: "1" }) });
+  const orch = useQuery({ queryKey: ["tasks", "orch"], queryFn: taskApi.orchestratorConfig });
+  const sync = useQuery({ queryKey: ["tasks", "sync"], queryFn: taskApi.syncStatus });
+  const list = tasks.data ?? [];
+  const count = (f: (s: string) => boolean) => list.filter(t => f(t.status)).length;
+  return (
+    <div>
+      <SectionTitle title="Dashboard" />
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <Stat label="In progress" value={count(s => s === "IN_PROGRESS")} tone="text-brand" />
+        <Stat label="Queued / ready" value={count(s => s === "QUEUED" || s === "READY")} />
+        <Stat label="Needs review" value={count(s => s === "NEEDS_HUMAN_REVIEW")} tone="text-accent" />
+        <Stat label="Blocked" value={count(s => s === "BLOCKED")} tone="text-danger-fg" />
+        <Stat label="Completed" value={count(s => s === "COMPLETED")} tone="text-emerald-600" />
+        <Stat label="Deployed" value={count(s => s === "DEPLOYED")} tone="text-emerald-600" />
+        <Stat label="Failed" value={count(s => s === "FAILED")} tone="text-danger-fg" />
+        <Stat label="Active workers" value={orch.data?.active.length ?? 0} tone="text-brand" />
+      </div>
+      <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
+        <Card><CardHeader><CardTitle>Autonomous execution</CardTitle></CardHeader><CardContent className="text-sm">
+          <div className="flex items-center justify-between"><span>Status</span><StatusChip on={!!orch.data?.config.enabled && !orch.data?.config.paused && !orch.data?.config.emergencyStopped} /></div>
+          <div className="mt-1 flex items-center justify-between text-muted"><span>Concurrency</span><span>{orch.data?.config.maxConcurrentTasks} total · {orch.data?.config.maxConcurrentPerProject}/project</span></div>
+        </CardContent></Card>
+        <Card><CardHeader><CardTitle>Synchronization</CardTitle></CardHeader><CardContent className="text-sm">
+          <div className="flex items-center justify-between"><span>Device</span><span className="text-muted">{sync.data?.deviceId}</span></div>
+          <div className="mt-1 flex items-center justify-between text-muted"><span>Open conflicts</span><span className={sync.data?.openConflicts ? "text-danger-fg" : ""}>{sync.data?.openConflicts ?? 0}</span></div>
+        </CardContent></Card>
+      </div>
+    </div>
+  );
+}
+
+function StatusChip({ on }: { on: boolean }): JSX.Element {
+  return <span className={cn("rounded-full px-2 py-0.5 text-xs", on ? "bg-emerald-500/15 text-emerald-600" : "bg-control text-muted")}>{on ? "Running" : "Idle"}</span>;
+}
+
+function Backlog({ projectId }: { projectId: string }): JSX.Element {
+  const client = useQueryClient();
+  const items = useQuery({ queryKey: ["tasks", "backlog", projectId], queryFn: () => taskApi.listBacklog(projectId) });
+  const [title, setTitle] = useState("");
+  const invalidate = () => client.invalidateQueries({ queryKey: ["tasks"] });
+  const add = useMutation({ mutationFn: () => taskApi.addBacklog(projectId, { title }), onSuccess: () => { setTitle(""); invalidate(); } });
+  const convert = useMutation({ mutationFn: (id: string) => taskApi.convertBacklog(projectId, id), onSuccess: invalidate });
+  return (
+    <div>
+      <SectionTitle title="Backlog" />
+      <div className="mb-3 flex gap-2">
+        <input value={title} onChange={e => setTitle(e.target.value)} placeholder="Quick idea / bug / improvement…" className="h-8 flex-1 rounded-md border border-card-border bg-control px-2 text-sm" />
+        <Button size="sm" disabled={!title.trim() || add.isPending} onClick={() => add.mutate()}>Add</Button>
+      </div>
+      {!items.data?.length ? <Empty>Backlog is empty.</Empty> : (
+        <div className="space-y-2">
+          {items.data.map(i => (
+            <Card key={i.id}><CardContent className="flex items-center justify-between py-2.5">
+              <div><div className="text-sm font-medium">{i.title}</div>{i.note && <div className="text-xs text-muted">{i.note}</div>}</div>
+              <div className="flex items-center gap-2"><PriorityBadge priority={i.priority} />
+                {i.status === "open" ? <Button size="sm" variant="ghost" disabled={convert.isPending} onClick={() => convert.mutate(i.id)}>Convert to task</Button>
+                  : <span className="text-xs text-muted">{i.status}</span>}</div>
+            </CardContent></Card>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Scheduler(): JSX.Element {
+  const client = useQueryClient();
+  const q = useQuery({ queryKey: ["tasks", "orch"], queryFn: taskApi.orchestratorConfig });
+  const [draft, setDraft] = useState<Partial<ExecutionConfig> | null>(null);
+  const cfg = { ...(q.data?.config as ExecutionConfig), ...draft } as ExecutionConfig;
+  const invalidate = () => client.invalidateQueries({ queryKey: ["tasks", "orch"] });
+  const save = useMutation({ mutationFn: () => taskApi.setOrchestratorConfig(draft ?? {}), onSuccess: () => { setDraft(null); invalidate(); } });
+  const action = useMutation({ mutationFn: (a: string) => taskApi.orchestratorAction(a), onSuccess: invalidate });
+  if (!q.data) return <Empty>Loading…</Empty>;
+  const set = (patch: Partial<ExecutionConfig>) => setDraft({ ...draft, ...patch });
+  const num = (label: string, value: number, patch: (n: number) => Partial<ExecutionConfig>) => (
+    <label className="flex items-center justify-between gap-2 text-sm"><span className="text-muted">{label}</span>
+      <input type="number" value={value} onChange={e => set(patch(Number(e.target.value)))} className="h-8 w-20 rounded-md border border-card-border bg-control px-2 text-right text-sm" /></label>
+  );
+  return (
+    <div>
+      <SectionTitle title="Scheduler" actions={
+        <div className="flex gap-2">
+          <Button size="sm" variant={cfg.enabled ? "ghost" : "primary"} onClick={() => action.mutate(cfg.enabled ? "disable" : "enable")}>{cfg.enabled ? "Disable" : "Enable"}</Button>
+          <Button size="sm" variant="ghost" onClick={() => action.mutate(cfg.paused ? "resume" : "pause")}>{cfg.paused ? "Resume" : "Pause"}</Button>
+          <Button size="sm" variant="danger" onClick={() => action.mutate(cfg.emergencyStopped ? "clear-emergency-stop" : "emergency-stop")}>{cfg.emergencyStopped ? "Clear e-stop" : "Emergency stop"}</Button>
+        </div>
+      } />
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <Card><CardHeader><CardTitle>Concurrency & workers</CardTitle></CardHeader><CardContent className="space-y-2">
+          {num("Max concurrent tasks", cfg.maxConcurrentTasks, n => ({ maxConcurrentTasks: n }))}
+          {num("Max per project", cfg.maxConcurrentPerProject, n => ({ maxConcurrentPerProject: n }))}
+          {num("Claude workers", cfg.workers.claude, n => ({ workers: { ...cfg.workers, claude: n } }))}
+          {num("Codex workers", cfg.workers.codex, n => ({ workers: { ...cfg.workers, codex: n } }))}
+          {num("Cursor workers", cfg.workers.cursor, n => ({ workers: { ...cfg.workers, cursor: n } }))}
+          {num("Reserved manual slots", cfg.reservedManualSlots, n => ({ reservedManualSlots: n }))}
+          {num("Retry max attempts", cfg.retry.maxAttempts, n => ({ retry: { maxAttempts: n } }))}
+        </CardContent></Card>
+        <Card><CardHeader><CardTitle>Working hours</CardTitle></CardHeader><CardContent className="space-y-2 text-sm">
+          <label className="flex items-center justify-between"><span className="text-muted">Restrict to a window</span>
+            <input type="checkbox" checked={cfg.schedule.enabled} onChange={e => set({ schedule: { ...cfg.schedule, enabled: e.target.checked } })} /></label>
+          <label className="flex items-center justify-between gap-2"><span className="text-muted">Start</span>
+            <input value={cfg.schedule.start} onChange={e => set({ schedule: { ...cfg.schedule, start: e.target.value } })} className="h-8 w-20 rounded-md border border-card-border bg-control px-2 text-sm" /></label>
+          <label className="flex items-center justify-between gap-2"><span className="text-muted">End</span>
+            <input value={cfg.schedule.end} onChange={e => set({ schedule: { ...cfg.schedule, end: e.target.value } })} className="h-8 w-20 rounded-md border border-card-border bg-control px-2 text-sm" /></label>
+          <label className="flex items-center justify-between gap-2"><span className="text-muted">Timezone</span>
+            <input value={cfg.schedule.timezone} onChange={e => set({ schedule: { ...cfg.schedule, timezone: e.target.value } })} className="h-8 w-40 rounded-md border border-card-border bg-control px-2 text-sm" /></label>
+        </CardContent></Card>
+      </div>
+      <div className="mt-3 flex items-center gap-2">
+        <Button size="sm" disabled={!draft || save.isPending} onClick={() => save.mutate()}>Save settings</Button>
+        {draft && <span className="text-xs text-muted">Unsaved changes</span>}
+      </div>
+    </div>
+  );
+}
+
+function Workers(): JSX.Element {
+  const execs = useQuery({ queryKey: ["tasks", "executions"], queryFn: () => taskApi.listExecutions({ limit: "50" }), refetchInterval: 10000 });
+  const running = (execs.data ?? []).filter(e => e.status === "running");
+  const history = (execs.data ?? []).filter(e => e.status !== "running");
+  return (
+    <div>
+      <SectionTitle title="Active Workers" />
+      {!running.length ? <Empty>No workers are running.</Empty> : (
+        <div className="space-y-2">{running.map(e => (
+          <Card key={e.id}><CardContent className="flex items-center justify-between py-2.5 text-sm">
+            <div><span className="font-medium">{e.runner}</span> · {e.model || "default"} · {e.environment}<div className="text-xs text-muted">attempt {e.attempt} · branch {e.branch ?? "—"} · started {relativeTime(e.startedAt)}</div></div>
+            <StatusBadge status={"IN_PROGRESS"} />
+          </CardContent></Card>
+        ))}</div>
+      )}
+      <h2 className="mb-2 mt-4 text-sm font-semibold">Recent executions</h2>
+      {!history.length ? <Empty>No past executions.</Empty> : (
+        <Card><table className="w-full text-sm"><tbody>
+          {history.map(e => (
+            <tr key={e.id} className="border-b border-card-border/50"><td className="px-3 py-2">{e.runner}</td><td className="px-3 py-2 text-muted">attempt {e.attempt}</td>
+              <td className="px-3 py-2">{e.status}</td><td className="px-3 py-2 text-xs text-muted">{relativeTime(e.finishedAt ?? e.createdAt)}</td></tr>
+          ))}
+        </tbody></table></Card>
+      )}
+    </div>
+  );
+}
+
+function ReviewCenter({ projectId }: { projectId: string }): JSX.Element {
+  const client = useQueryClient();
+  const approvals = useQuery({ queryKey: ["tasks", "approvals", projectId], queryFn: () => taskApi.listApprovals(projectId, "requested") });
+  const decide = useMutation({ mutationFn: ({ id, decision }: { id: string; decision: string }) => taskApi.decideApproval(projectId, id, decision), onSuccess: () => client.invalidateQueries({ queryKey: ["tasks"] }) });
+  return (
+    <div>
+      <SectionTitle title="Review Center" />
+      {!approvals.data?.length ? <Empty>No pending reviews.</Empty> : (
+        <div className="space-y-2">{approvals.data.map(a => (
+          <Card key={a.id}><CardContent className="py-3">
+            <div className="mb-1 flex items-center gap-2"><span className="text-sm font-medium capitalize">{a.kind.replace(/_/g, " ")}</span>{a.requestedByKind === "session" && <span className="text-xs text-muted">requested by AI</span>}</div>
+            <div className="mb-2 text-sm">{a.summary}</div>
+            {a.proposedAction && <div className="mb-2 rounded-md bg-control/50 p-2 text-xs">Proposed: {a.proposedAction}</div>}
+            <div className="flex gap-2">
+              <Button size="sm" onClick={() => decide.mutate({ id: a.id, decision: "approved" })}>Approve</Button>
+              <Button size="sm" variant="ghost" onClick={() => decide.mutate({ id: a.id, decision: "changes_requested" })}>Request changes</Button>
+              <Button size="sm" variant="danger" onClick={() => decide.mutate({ id: a.id, decision: "rejected" })}>Reject</Button>
+            </div>
+          </CardContent></Card>
+        ))}</div>
+      )}
+    </div>
+  );
+}
+
+function TechnicalLogs({ projectId }: { projectId: string }): JSX.Element {
+  const [q, setQ] = useState("");
+  const logs = useQuery({ queryKey: ["tasks", "logs", projectId, q], queryFn: () => taskApi.listTechLogs(projectId, q) });
+  return (
+    <div>
+      <SectionTitle title="Technical Logs" actions={<input value={q} onChange={e => setQ(e.target.value)} placeholder="Search…" className="h-8 w-56 rounded-md border border-card-border bg-control px-2 text-sm" />} />
+      {!logs.data?.length ? <Empty>No technical logs recorded.</Empty> : (
+        <div className="space-y-2">{logs.data.map(l => (
+          <Card key={l.id}><CardContent className="py-2.5 text-sm">
+            <div className="flex items-center gap-2"><PriorityBadge priority={l.category.toUpperCase().slice(0, 4)} /><span className="font-medium">{l.resource}</span><span className="text-xs text-muted">{l.authorKind === "session" ? "AI" : "human"} · {relativeTime(l.createdAt)}</span></div>
+            <div className="mt-1 text-xs text-muted">{l.reason}</div>
+            {l.newState && <div className="mt-1 text-xs">→ {l.newState}</div>}
+            {l.verification && <div className="mt-1 text-xs text-emerald-600">✓ {l.verification}</div>}
+          </CardContent></Card>
+        ))}</div>
+      )}
+    </div>
+  );
+}
+
+function Deployments({ projectId }: { projectId: string }): JSX.Element {
+  const deployments = useQuery({ queryKey: ["tasks", "deployments", projectId], queryFn: () => taskApi.listDeployments(projectId) });
+  return (
+    <div>
+      <SectionTitle title="Deployments" />
+      {!deployments.data?.length ? <Empty>No deployments recorded.</Empty> : (
+        <Card><table className="w-full text-sm"><thead className="border-b border-card-border text-left text-xs text-muted"><tr><th className="px-3 py-2">Environment</th><th className="px-3 py-2">Version</th><th className="px-3 py-2">Commit</th><th className="px-3 py-2">Status</th><th className="px-3 py-2">When</th></tr></thead>
+          <tbody>{deployments.data.map(d => (
+            <tr key={d.id} className="border-b border-card-border/50"><td className="px-3 py-2 font-medium">{d.environment}</td><td className="px-3 py-2">{d.version || "—"}</td><td className="px-3 py-2 font-mono text-xs">{d.commitHash.slice(0, 10) || "—"}</td>
+              <td className={cn("px-3 py-2", d.status === "failed" ? "text-danger-fg" : d.status === "succeeded" ? "text-emerald-600" : "")}>{d.status}</td><td className="px-3 py-2 text-xs text-muted">{relativeTime(d.createdAt)}</td></tr>
+          ))}</tbody></table></Card>
+      )}
+    </div>
+  );
+}
+
+function Sync(): JSX.Element {
+  const client = useQueryClient();
+  const status = useQuery({ queryKey: ["tasks", "sync"], queryFn: taskApi.syncStatus });
+  const conflicts = useQuery({ queryKey: ["tasks", "sync-conflicts"], queryFn: taskApi.syncConflicts });
+  const resolve = useMutation({ mutationFn: ({ id, choice }: { id: string; choice: "local" | "remote" }) => taskApi.resolveSyncConflict(id, choice), onSuccess: () => client.invalidateQueries({ queryKey: ["tasks", "sync"] }) });
+  return (
+    <div>
+      <SectionTitle title="Synchronization" />
+      <Card className="mb-3"><CardContent className="py-3 text-sm">
+        <div className="flex items-center justify-between"><span>This device</span><span className="text-muted">{status.data?.deviceId} · seq {status.data?.latestSeq}</span></div>
+        <div className="mt-2 text-xs text-muted">Known devices: {(status.data?.devices ?? []).map(d => `${d.name} (${d.kind})`).join(", ") || "—"}</div>
+      </CardContent></Card>
+      <h2 className="mb-2 text-sm font-semibold">Conflicts</h2>
+      {!conflicts.data?.length ? <Empty>No conflicts. Everything is in sync.</Empty> : (
+        <div className="space-y-2">{conflicts.data.map(c => (
+          <Card key={c.id}><CardContent className="py-3 text-sm">
+            <div className="mb-1 font-medium">{c.entityType} · {c.entityId.slice(0, 8)}</div>
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <div className="rounded-md bg-control/50 p-2"><div className="mb-1 text-muted">Local (rev {c.localRevision})</div><pre className="whitespace-pre-wrap">{(c.localPayload ?? "deleted").slice(0, 300)}</pre></div>
+              <div className="rounded-md bg-control/50 p-2"><div className="mb-1 text-muted">Remote (rev {c.remoteRevision})</div><pre className="whitespace-pre-wrap">{(c.remotePayload ?? "deleted").slice(0, 300)}</pre></div>
+            </div>
+            <div className="mt-2 flex gap-2"><Button size="sm" onClick={() => resolve.mutate({ id: c.id, choice: "local" })}>Keep local</Button><Button size="sm" variant="ghost" onClick={() => resolve.mutate({ id: c.id, choice: "remote" })}>Take remote</Button></div>
+          </CardContent></Card>
+        ))}</div>
+      )}
+    </div>
+  );
+}
+
+function NotificationBell(): JSX.Element {
+  const client = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const notifications = useQuery({ queryKey: ["tasks", "notifications"], queryFn: () => taskApi.notifications(), refetchInterval: 30000 });
+  const readAll = useMutation({ mutationFn: taskApi.markAllNotificationsRead, onSuccess: () => client.invalidateQueries({ queryKey: ["tasks", "notifications"] }) });
+  return (
+    <div className="relative ml-auto">
+      <button onClick={() => setOpen(o => !o)} className="relative rounded-md border border-card-border px-2.5 py-1.5 text-sm">
+        Notifications{notifications.data?.unread ? <span className="ml-1 rounded-full bg-accent px-1.5 text-[10px] text-white">{notifications.data.unread}</span> : null}
+      </button>
+      {open && (
+        <div className="absolute right-0 z-30 mt-1 w-80 rounded-lg border border-card-border bg-card p-2 shadow-soft">
+          <div className="mb-1 flex items-center justify-between"><span className="text-xs font-semibold">Notifications</span><button className="text-xs text-muted hover:text-foreground" onClick={() => readAll.mutate()}>Mark all read</button></div>
+          <div className="max-h-80 space-y-1 overflow-y-auto">
+            {!notifications.data?.notifications.length ? <div className="p-3 text-center text-xs text-muted">Nothing yet.</div>
+              : notifications.data.notifications.slice(0, 20).map(n => (
+                <div key={n.id} className={cn("rounded-md p-2 text-xs", n.status === "unread" ? "bg-control/60" : "")}>
+                  <div className="font-medium">{n.title}</div><div className="text-muted">{n.body}</div><div className="mt-0.5 text-[10px] text-muted">{relativeTime(n.createdAt)}</div>
+                </div>
+              ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
