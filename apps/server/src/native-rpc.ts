@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { makeRpcFair } from "./fair-rpc.js";
 
 export type NativeCommand = { executable: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv };
 export type WireMessage = Record<string, any>;
@@ -32,6 +33,7 @@ export class NativeRpc {
       }
     });
     this.child.stderr.on("data", chunk => this.onStderr(String(chunk)));
+    makeRpcFair(this);
     this.child.stdin.on("error", () => this.fail(new Error("Native CLI closed its input.")));
     this.child.on("error", () => this.fail(new Error("Cannot start the native CLI. Check its installation and permissions.")));
     this.child.on("close", () => this.fail(new Error("Native CLI exited before completing the request.")));

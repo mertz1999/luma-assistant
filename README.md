@@ -526,7 +526,7 @@ data/            private runtime data and logs
 
 ### Adaptive cloud agent capacity
 
-For a 4 GiB cloud workspace, use a ceiling of four concurrent agents with memory admission enabled. Persist this policy in `data/run-capacity.json`:
+For a 4–4.5 GiB cloud workspace, use a ceiling of four concurrent agents with memory admission enabled. Persist this policy in `data/run-capacity.json`:
 
 ```json
 {"maxConcurrentRuns":4,"reserveMemoryMb":768,"memoryPerRunMb":512}
@@ -539,3 +539,5 @@ Admission checks the pod cgroup and host memory. It excludes only readily reclai
 Fallback environment settings are `MAX_CONCURRENT_RUNS`, `RUN_MEMORY_RESERVE_MB`, and `RUN_MEMORY_PER_RUN_MB`. A zero reserve disables memory admission for local/desktop environments without Linux cgroups. With a positive reserve, unavailable metrics block new starts rather than bypassing the guard. Existing memory/cache bounds and the pod limit remain in effect.
 
 Regression checks: `node --import tsx --test apps/server/tests/run-capacity.test.ts apps/server/tests/memory-bounds.test.ts`. The one-time live upgrade helper (`scripts/apply-capacity-live.cjs`) is owner-only operational tooling for an older running backend: it uses a temporary loopback Node inspector, verifies its PID, retains active jobs, and closes the inspector afterward. The fixture smoke test (`node scripts/test-capacity-live.cjs`, after building) verifies a running agent survives and a queued chat starts without a backend restart. Normal future configuration changes use the authenticated capacity API.
+
+Native runner notifications yield to HTTP I/O in short batches. Adjacent text deltas for the same item merge losslessly before projection, reducing repeated processing of accumulated text. Completed and control notifications keep their order, and queued notifications flush before stream close.
