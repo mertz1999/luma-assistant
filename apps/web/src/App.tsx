@@ -28,6 +28,7 @@ import {
   Laptop,
   Lock,
   Layers,
+  ListChecks,
   ListFilter,
   LogOut,
   LoaderCircle,
@@ -4817,9 +4818,14 @@ export function App(): JSX.Element {
     <div className="h-[100dvh] w-full overflow-hidden bg-background text-[color:var(--text)]">
       <header className="fixed inset-x-0 top-0 z-20 bg-surface-1/95 px-2 py-1 shadow-[0_14px_30px_-24px_rgba(0,0,0,0.9)] lg:hidden">
         <div className="mx-auto flex min-h-10 max-w-7xl items-center justify-between gap-1">
-          <Button size="sm" variant="ghost" onClick={() => setMobileThreadsOpen(true)}>
-            <PanelLeft className="mr-1.5 h-4 w-4" /> Chats
-          </Button>
+          <div className="flex items-center gap-1">
+            <Button size="sm" variant="ghost" onClick={() => setMobileThreadsOpen(true)}>
+              <PanelLeft className="mr-1.5 h-4 w-4" /> Chats
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => { window.location.hash = "#/tasks"; }} title="Open the Task System">
+              <ListChecks className="mr-1.5 h-4 w-4" /> Tasks
+            </Button>
+          </div>
           <div className="flex min-w-0 flex-1 flex-col items-center">
             <div className="max-w-full truncate text-center text-sm font-semibold leading-4" title={remoteWorkspaceOpen ? remoteTitle : mobileHeaderTitle} dir="auto">
               {remoteWorkspaceOpen ? remoteTitle : mobileHeaderTitle}
@@ -5483,6 +5489,9 @@ function SessionsPanel({
           </button>
           <button type="button" className={sessionActionClass} onClick={() => setPanel({ tab: "create", projectId: null })} aria-label="New project" title="New project">
             <FolderPlus className="h-4 w-4" aria-hidden="true" />
+          </button>
+          <button type="button" className={sessionActionClass} onClick={() => { window.location.hash = "#/tasks"; }} aria-label="Task System" title="Task System">
+            <ListChecks className="h-4 w-4" aria-hidden="true" />
           </button>
           <label
             className={cn(sessionActionClass, "relative focus-within:ring-2 focus-within:ring-brand", sessionFilterValue !== "all" && "bg-brand-soft text-brand")}

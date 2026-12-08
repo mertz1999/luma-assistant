@@ -108,8 +108,45 @@ function Kanban({ tasks, onOpen }: { tasks: Task[]; onOpen: (id: string) => void
 }
 
 const RUNNERS = ["auto", "claude", "codex", "cursor"] as const;
-const EFFORTS = ["", "low", "medium", "high", "xhigh", "max"] as const;
+const GENERIC_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 const selectCls = "h-8 rounded-md border border-card-border bg-control px-2 text-sm";
+
+// Model + reasoning-effort pickers that mirror the app's "new session" controls: real per-runner
+// models from /api/models, with the effort list driven by the selected model's supported efforts.
+function ModelEffortPicker({ runner, model, effort, onModel, onEffort }: { runner: string; model: string; effort: string; onModel: (v: string) => void; onEffort: (v: string) => void }): JSX.Element {
+  const catalogs = useQuery({ queryKey: ["tasks", "models"], queryFn: taskApi.modelCatalogs, staleTime: 300_000 });
+  const catalogRunner = runner === "claude" || runner === "codex";
+  const models = catalogRunner ? (catalogs.data?.[runner]?.models ?? []) : [];
+  const selected = models.find(m => m.id === model);
+  const efforts = catalogRunner
+    ? (selected && selected.supportsEffort === false ? [] : (selected?.supportedEfforts ?? GENERIC_EFFORTS))
+    : GENERIC_EFFORTS;
+  return (
+    <>
+      {catalogRunner ? (
+        <label className="flex items-center gap-1 text-xs text-foreground/60">Model
+          <select value={model} onChange={e => onModel(e.target.value)} className={selectCls}>
+            <option value="">(runner default)</option>
+            {models.map(m => <option key={m.id} value={m.id}>{m.displayName || m.id}</option>)}
+            {model && !selected ? <option value={model}>{model} (custom)</option> : null}
+          </select>
+        </label>
+      ) : runner === "auto" ? (
+        <span className="text-xs text-foreground/60">Model: chosen by the selected runner</span>
+      ) : (
+        <input value={model} onChange={e => onModel(e.target.value)} placeholder="model (blank = default)" className="h-8 w-52 rounded-md border border-card-border bg-control px-2 text-sm" />
+      )}
+      {efforts.length > 0 && (
+        <label className="flex items-center gap-1 text-xs text-foreground/60">Effort
+          <select value={effort} onChange={e => onEffort(e.target.value)} className={selectCls}>
+            <option value="">default</option>
+            {efforts.map(x => <option key={x} value={x}>{x}</option>)}
+          </select>
+        </label>
+      )}
+    </>
+  );
+}
 
 function CreateTask({ projectId, onDone }: { projectId: string; onDone: () => void }): JSX.Element {
   const [title, setTitle] = useState("");
@@ -131,10 +168,8 @@ function CreateTask({ projectId, onDone }: { projectId: string; onDone: () => vo
           <label className="flex items-center gap-1 text-xs text-foreground/60">Priority
             <select value={priority} onChange={e => setPriority(e.target.value)} className={selectCls}>{PRIORITIES.map(p => <option key={p} value={p}>{p}</option>)}</select></label>
           <label className="flex items-center gap-1 text-xs text-foreground/60">Runner
-            <select value={runner} onChange={e => setRunner(e.target.value)} className={selectCls}>{RUNNERS.map(r => <option key={r} value={r}>{r}</option>)}</select></label>
-          <input value={model} onChange={e => setModel(e.target.value)} placeholder="model (blank = runner default)" className="h-8 w-56 rounded-md border border-card-border bg-control px-2 text-sm" />
-          <label className="flex items-center gap-1 text-xs text-foreground/60">Effort
-            <select value={effort} onChange={e => setEffort(e.target.value)} className={selectCls}>{EFFORTS.map(x => <option key={x} value={x}>{x || "default"}</option>)}</select></label>
+            <select value={runner} onChange={e => { setRunner(e.target.value); setModel(""); }} className={selectCls}>{RUNNERS.map(r => <option key={r} value={r}>{r}</option>)}</select></label>
+          <ModelEffortPicker runner={runner} model={model} effort={effort} onModel={setModel} onEffort={setEffort} />
         </div>
         <div className="flex items-center gap-2">
           <Button size="sm" disabled={!title.trim() || create.isPending} onClick={() => create.mutate()}>Create</Button>
@@ -220,10 +255,8 @@ function ExecutionSettings({ projectId, task, onSaved }: { projectId: string; ta
     <Section label="Execution settings">
       <div className="flex flex-wrap items-center gap-2">
         <label className="flex items-center gap-1 text-xs text-foreground/60">Runner
-          <select value={runner} onChange={e => setRunner(e.target.value as Task["assignedRunner"])} className={selectCls}>{RUNNERS.map(r => <option key={r} value={r}>{r}</option>)}</select></label>
-        <input value={model} onChange={e => setModel(e.target.value)} placeholder="model (blank = runner default)" className="h-8 w-56 rounded-md border border-card-border bg-control px-2 text-sm" />
-        <label className="flex items-center gap-1 text-xs text-foreground/60">Effort
-          <select value={effort} onChange={e => setEffort(e.target.value)} className={selectCls}>{EFFORTS.map(x => <option key={x} value={x}>{x || "default"}</option>)}</select></label>
+          <select value={runner} onChange={e => { setRunner(e.target.value as Task["assignedRunner"]); setModel(""); }} className={selectCls}>{RUNNERS.map(r => <option key={r} value={r}>{r}</option>)}</select></label>
+        <ModelEffortPicker runner={runner} model={model} effort={effort} onModel={setModel} onEffort={setEffort} />
         <Button size="sm" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>Save</Button>
         {save.isError && <span className="text-xs text-danger-fg">{(save.error as Error).message}</span>}
       </div>

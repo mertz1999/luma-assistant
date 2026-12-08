@@ -2,13 +2,14 @@ import { request } from "@/lib/api";
 import type {
   Project, Task, TaskInput, TaskStatus, TaskStatusEvent, BacklogItem, TechnicalLog,
   ArchitectureDecision, Deployment, Approval, TaskExecution, ExecutionConfig, Notification,
-  SyncDevice, SyncConflict,
+  SyncDevice, SyncConflict, RunnerModelCatalogs,
 } from "@luma/shared";
 
 // Typed client for the Luma task-system REST surface. Every call hits the real backend built in
 // phases 1-12 (no mock data).
 export const taskApi = {
   listProjects: () => request<{ projects: Project[] }>("/api/projects").then(d => d.projects),
+  modelCatalogs: () => request<RunnerModelCatalogs>("/api/models"),
 
   listTasks: (projectId: string, params: Record<string, string> = {}) => {
     const qs = new URLSearchParams(params).toString();
