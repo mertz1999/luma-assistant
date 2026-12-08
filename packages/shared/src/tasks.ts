@@ -33,6 +33,7 @@ export const taskInputSchema = z.object({
   description: z.string().max(20000).default(""),
   spec: z.string().max(100000).default(""),
   acceptanceCriteria: z.string().max(20000).default(""),
+  systemPrompt: z.string().max(20000).default(""),
   priority: taskPrioritySchema.default("P2"),
   repositoryId: z.string().min(1).nullable().optional(),
   assignedRunner: taskRunnerSchema.default("auto"),
@@ -67,6 +68,7 @@ export type Task = {
   description: string;
   spec: string;
   acceptanceCriteria: string;
+  systemPrompt: string;
   priority: TaskPriority;
   status: TaskStatus;
   reviewStatus: ReviewStatus;

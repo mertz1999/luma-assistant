@@ -185,6 +185,7 @@ type SessionCard = {
   workspace: string;
   historyOnly: boolean;
   scheduled: boolean;
+  fromTask?: boolean;
 };
 
 type PlanSessionState = "idle" | "armed" | "active";
@@ -715,6 +716,7 @@ function buildSessionCards(items: SessionListItem[]): SessionCard[] {
     workspace: item.workspace,
     historyOnly: item.historyOnly,
     scheduled: Boolean(item.scheduled),
+    fromTask: Boolean(item.fromTask),
   }));
 }
 
@@ -1384,6 +1386,7 @@ function readSessionListItem(input: unknown): SessionListItem | null {
         messageCount: input.messageCount,
         historyOnly: input.historyOnly,
         scheduled: typeof input.scheduled === "boolean" ? input.scheduled : undefined,
+        fromTask: typeof input.fromTask === "boolean" ? input.fromTask : undefined,
         projectId: typeof input.projectId === "string" ? input.projectId : null,
       }
     : null;
@@ -5367,6 +5370,7 @@ function SidebarSessionRows({
         status: session.status,
         running: session.status === "running" && !session.historyOnly,
         needsReview: needsSessionReview(session, sessionReviews),
+        fromTask: session.fromTask,
       }))}
       selectedSessionId={selectedSessionId}
       onSelectSession={onSelectSession}

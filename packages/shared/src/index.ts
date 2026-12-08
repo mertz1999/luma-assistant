@@ -443,6 +443,7 @@ export type SessionListItem = {
   messageCount: number;
   historyOnly: boolean;
   scheduled?: boolean;
+  fromTask?: boolean;
 };
 
 export type ChatMessage = {

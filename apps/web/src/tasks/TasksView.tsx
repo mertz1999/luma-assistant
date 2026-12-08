@@ -152,11 +152,12 @@ function CreateTask({ projectId, onDone }: { projectId: string; onDone: () => vo
   const [title, setTitle] = useState("");
   const [priority, setPriority] = useState("P2");
   const [spec, setSpec] = useState("");
+  const [systemPrompt, setSystemPrompt] = useState("");
   const [runner, setRunner] = useState("auto");
   const [model, setModel] = useState("");
   const [effort, setEffort] = useState("");
   const create = useMutation({
-    mutationFn: () => taskApi.createTask(projectId, { title, priority: priority as never, spec, assignedRunner: runner as never, model, reasoningEffort: effort }),
+    mutationFn: () => taskApi.createTask(projectId, { title, priority: priority as never, spec, systemPrompt, assignedRunner: runner as never, model, reasoningEffort: effort }),
     onSuccess: onDone,
   });
   return (
@@ -164,6 +165,7 @@ function CreateTask({ projectId, onDone }: { projectId: string; onDone: () => vo
       <CardContent className="space-y-2">
         <input autoFocus value={title} onChange={e => setTitle(e.target.value)} placeholder="Task title" className="h-9 w-full rounded-md border border-card-border bg-control px-2 text-sm" />
         <textarea value={spec} onChange={e => setSpec(e.target.value)} placeholder="Specification (Markdown)…" rows={3} className="w-full rounded-md border border-card-border bg-control px-2 py-1.5 text-sm" />
+        <textarea value={systemPrompt} onChange={e => setSystemPrompt(e.target.value)} placeholder="System prompt (optional) — sent to the session before the spec" rows={2} className="w-full rounded-md border border-card-border bg-control px-2 py-1.5 text-sm" />
         <div className="flex flex-wrap items-center gap-2">
           <label className="flex items-center gap-1 text-xs text-foreground/60">Priority
             <select value={priority} onChange={e => setPriority(e.target.value)} className={selectCls}>{PRIORITIES.map(p => <option key={p} value={p}>{p}</option>)}</select></label>
@@ -239,11 +241,12 @@ function ExecutionSettings({ projectId, task, onSaved }: { projectId: string; ta
   const [runner, setRunner] = useState(task.assignedRunner);
   const [model, setModel] = useState(task.model);
   const [effort, setEffort] = useState(task.reasoningEffort);
-  const dirty = runner !== task.assignedRunner || model !== task.model || effort !== task.reasoningEffort;
+  const [systemPrompt, setSystemPrompt] = useState(task.systemPrompt);
+  const dirty = runner !== task.assignedRunner || model !== task.model || effort !== task.reasoningEffort || systemPrompt !== task.systemPrompt;
   const save = useMutation({
     mutationFn: () => taskApi.updateTask(projectId, task.id, {
       title: task.title, description: task.description, spec: task.spec, acceptanceCriteria: task.acceptanceCriteria,
-      priority: task.priority, repositoryId: task.repositoryId, assignedRunner: runner, model, reasoningEffort: effort,
+      systemPrompt, priority: task.priority, repositoryId: task.repositoryId, assignedRunner: runner, model, reasoningEffort: effort,
       executionEnvironment: task.executionEnvironment, scheduledStartAt: task.scheduledStartAt, deadlineAt: task.deadlineAt,
       maxExecutionMs: task.maxExecutionMs, maxAttempts: task.maxAttempts, requiresHumanReview: task.requiresHumanReview,
       requiresDeployment: task.requiresDeployment, dependencies: task.dependencies,
@@ -257,6 +260,9 @@ function ExecutionSettings({ projectId, task, onSaved }: { projectId: string; ta
         <label className="flex items-center gap-1 text-xs text-foreground/60">Runner
           <select value={runner} onChange={e => { setRunner(e.target.value as Task["assignedRunner"]); setModel(""); }} className={selectCls}>{RUNNERS.map(r => <option key={r} value={r}>{r}</option>)}</select></label>
         <ModelEffortPicker runner={runner} model={model} effort={effort} onModel={setModel} onEffort={setEffort} />
+      </div>
+      <textarea value={systemPrompt} onChange={e => setSystemPrompt(e.target.value)} placeholder="System prompt (optional) — sent to the session before the spec" rows={2} className="mt-2 w-full rounded-md border border-card-border bg-control px-2 py-1.5 text-sm" />
+      <div className="mt-2 flex items-center gap-2">
         <Button size="sm" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>Save</Button>
         {save.isError && <span className="text-xs text-danger-fg">{(save.error as Error).message}</span>}
       </div>

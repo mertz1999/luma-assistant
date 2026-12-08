@@ -12,7 +12,7 @@ export class ProjectError extends Error {
   constructor(message: string, public status = 400) { super(message); }
 }
 // Current schema version of data/projects.sqlite. Bump when adding a migration below.
-const PROJECT_DB_VERSION = 8;
+const PROJECT_DB_VERSION = 9;
 type Binding = { id: string; projectId: string | null };
 type Change = { kind: "project.updated" | "memory.updated" | "repository.updated"; projectId?: string; memoryId?: string; repositoryId?: string; sessionId?: string };
 const user: MemoryActor = { kind: "user" };
@@ -193,6 +193,8 @@ export class ProjectStore {
       this.addColumn("assistant_projects", "architecture", "TEXT NOT NULL DEFAULT ''");
       this.addColumn("assistant_projects", "infrastructure", "TEXT NOT NULL DEFAULT ''");
       this.addColumn("assistant_projects", "default_branch", "TEXT NOT NULL DEFAULT 'main'");
+      // Migration 8 -> 9: per-task system prompt (sent with the spec prompt for autonomous runs).
+      this.addColumn("tasks", "system_prompt", "TEXT NOT NULL DEFAULT ''");
       this.db.pragma(`user_version = ${PROJECT_DB_VERSION}`);
     }).immediate();
   }

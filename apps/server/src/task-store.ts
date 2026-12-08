@@ -31,7 +31,7 @@ export class TaskStore {
   }
 
   private taskRow(projectId: string, id: string): Task {
-    const row = this.db.prepare(`SELECT id, project_id AS projectId, repository_id AS repositoryId, seq, title, description, spec, acceptance_criteria AS acceptanceCriteria,
+    const row = this.db.prepare(`SELECT id, project_id AS projectId, repository_id AS repositoryId, seq, title, description, spec, acceptance_criteria AS acceptanceCriteria, system_prompt AS systemPrompt,
       priority, status, review_status AS reviewStatus, deployment_status AS deploymentStatus, assigned_runner AS assignedRunner, model, reasoning_effort AS reasoningEffort,
       execution_environment AS executionEnvironment, scheduled_start_at AS scheduledStartAt, deadline_at AS deadlineAt, max_execution_ms AS maxExecutionMs, max_attempts AS maxAttempts,
       requires_human_review AS requiresHumanReview, requires_deployment AS requiresDeployment, progress, blocker, git_branch AS gitBranch, pull_request AS pullRequest,
@@ -111,11 +111,11 @@ export class TaskStore {
     const task = this.db.transaction(() => {
       const seq = ((this.db.prepare("SELECT MAX(seq) AS m FROM tasks WHERE project_id = ?").get(projectId) as { m: number | null }).m ?? 0) + 1;
       const maxOrder = (this.db.prepare("SELECT MAX(order_key) AS m FROM tasks WHERE project_id = ?").get(projectId) as { m: number | null }).m ?? 0;
-      this.db.prepare(`INSERT INTO tasks (id, project_id, repository_id, seq, title, description, spec, acceptance_criteria, priority, status, review_status, deployment_status,
+      this.db.prepare(`INSERT INTO tasks (id, project_id, repository_id, seq, title, description, spec, acceptance_criteria, system_prompt, priority, status, review_status, deployment_status,
         assigned_runner, model, reasoning_effort, execution_environment, scheduled_start_at, deadline_at, max_execution_ms, max_attempts, requires_human_review, requires_deployment,
         progress, blocker, git_branch, pull_request, order_key, spec_revision, active_snapshot_id, archived_at, cancelled_at, revision, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'BACKLOG', 'NONE', 'NONE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?, 1, NULL, NULL, NULL, 1, ?, ?)`)
-        .run(id, projectId, data.repositoryId ?? null, seq, data.title, data.description, data.spec, data.acceptanceCriteria, data.priority,
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'BACKLOG', 'NONE', 'NONE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?, 1, NULL, NULL, NULL, 1, ?, ?)`)
+        .run(id, projectId, data.repositoryId ?? null, seq, data.title, data.description, data.spec, data.acceptanceCriteria, data.systemPrompt, data.priority,
           data.assignedRunner, data.model, data.reasoningEffort, data.executionEnvironment, data.scheduledStartAt ?? null, data.deadlineAt ?? null,
           data.maxExecutionMs ?? null, data.maxAttempts, Number(data.requiresHumanReview), Number(data.requiresDeployment), maxOrder + 1, now, now);
       this.writeDependencies(projectId, id, data.dependencies);
@@ -136,13 +136,13 @@ export class TaskStore {
       if (before.revision !== data.expectedRevision) throw new ProjectError("Task changed in another session. Refresh before saving.", 409);
       if (before.archivedAt !== null) throw new ProjectError("Restore this task before editing it.", 409);
       const specChanged = before.title !== data.title || before.description !== data.description || before.spec !== data.spec
-        || before.acceptanceCriteria !== data.acceptanceCriteria || before.priority !== data.priority;
+        || before.acceptanceCriteria !== data.acceptanceCriteria || before.priority !== data.priority || before.systemPrompt !== data.systemPrompt;
       const specRevision = specChanged ? before.specRevision + 1 : before.specRevision;
       const now = Date.now();
-      this.db.prepare(`UPDATE tasks SET repository_id = ?, title = ?, description = ?, spec = ?, acceptance_criteria = ?, priority = ?, assigned_runner = ?, model = ?,
+      this.db.prepare(`UPDATE tasks SET repository_id = ?, title = ?, description = ?, spec = ?, acceptance_criteria = ?, system_prompt = ?, priority = ?, assigned_runner = ?, model = ?,
         reasoning_effort = ?, execution_environment = ?, scheduled_start_at = ?, deadline_at = ?, max_execution_ms = ?, max_attempts = ?, requires_human_review = ?,
         requires_deployment = ?, spec_revision = ?, revision = revision + 1, updated_at = ? WHERE project_id = ? AND id = ?`)
-        .run(data.repositoryId ?? null, data.title, data.description, data.spec, data.acceptanceCriteria, data.priority, data.assignedRunner, data.model,
+        .run(data.repositoryId ?? null, data.title, data.description, data.spec, data.acceptanceCriteria, data.systemPrompt, data.priority, data.assignedRunner, data.model,
           data.reasoningEffort, data.executionEnvironment, data.scheduledStartAt ?? null, data.deadlineAt ?? null, data.maxExecutionMs ?? null, data.maxAttempts,
           Number(data.requiresHumanReview), Number(data.requiresDeployment), specRevision, now, projectId, id);
       this.writeDependencies(projectId, id, data.dependencies);

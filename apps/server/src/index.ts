@@ -5721,10 +5721,29 @@ function markScheduledSessionListItems(items: SessionListItem[]): SessionListIte
   });
 }
 
+// Mark sessions that were created by the autonomous task orchestrator (runs carrying a taskId),
+// so the UI can badge them. Uses in-memory runs only.
+function markTaskSessionListItems(items: SessionListItem[]): SessionListItem[] {
+  const taskRunIds = new Set<string>();
+  const taskSessionIds = new Set<string>();
+  for (const run of runManager.getRuns(false)) {
+    const taskId = (run.config as { taskId?: string | null } | undefined)?.taskId;
+    if (!taskId) continue;
+    taskRunIds.add(run.id);
+    for (const alias of [run.id, run.sessionId, run.config?.memorySessionId]) {
+      if (!alias) continue;
+      const stable = projectStore.session(alias)?.id;
+      if (stable) taskSessionIds.add(stable);
+    }
+  }
+  if (!taskSessionIds.size && !taskRunIds.size) return items;
+  return items.map(item => (taskSessionIds.has(item.id) || (item.latestRunId ? taskRunIds.has(item.latestRunId) : false)) ? { ...item, fromTask: true } : item);
+}
+
 function readSessionListItems(includeHistory: boolean): SessionListItem[] {
   // Read path must stay O(index): never reconcile/scan runs or message jsonl here.
   // Index freshness comes from write-time updates + startup/repair reconcile.
-  const localItems = markScheduledSessionListItems(messageStore.listLocalSessions()).map(item => ({ ...item, projectId: projectStore.projectForSession(item.id) }));
+  const localItems = markTaskSessionListItems(markScheduledSessionListItems(messageStore.listLocalSessions())).map(item => ({ ...item, projectId: projectStore.projectForSession(item.id) }));
   if (!includeHistory) return localItems;
 
   const localIds = new Set(localItems.map((item) => item.id));
@@ -5732,7 +5751,7 @@ function readSessionListItems(includeHistory: boolean): SessionListItem[] {
     .filter((entry) => !localIds.has(entry.id))
     .map((entry) => ({ ...buildHistorySessionListItem(entry), projectId: projectStore.projectForSession(entry.id) }));
 
-  return markScheduledSessionListItems([...localItems, ...historyItems]).sort((a, b) => b.updatedAt - a.updatedAt);
+  return markTaskSessionListItems(markScheduledSessionListItems([...localItems, ...historyItems])).sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
 function repairSessionIndexFromRuns(): { sessionCount: number; durationMs: number } {
@@ -7380,16 +7399,22 @@ const taskOrchestrator = new TaskOrchestrator({
         orchestratorStore.update(execution.id, { branch, worktree_path: wt.path });
       }
       const prompt = [
+        task.systemPrompt ? task.systemPrompt.trim() : "",
         "You are an autonomous Luma task worker. Follow the luma-task-management skill exactly.",
         `Your assigned task is "${task.title}" (#${task.seq}). Call task_get_current and task_get_spec for the authoritative specification and acceptance criteria (snapshot ${snapshot.id}), read project context and prior decisions, then implement it.`,
         "Report progress, blockers and test results honestly via the luma-tasks tools, and request human review when required. Never fake tests, approvals, or completion; a finished run is not the same as a completed task.",
-      ].join("\n\n");
+      ].filter(Boolean).join("\n\n");
+      // Run exactly like a normal Luma session in this environment: use the app's default sandbox
+      // (e.g. danger-full-access in cloud) so the luma-tasks MCP + shell work. A conservative
+      // sandbox breaks MCP tool calls (approval/bwrap). Overridable per-run via the config.
+      const cfg = orchestratorStore.getConfig();
       const run = runManager.startRun({
         projectId: task.projectId, taskId: task.id, executionId: execution.id,
         runner: execution.runner, workspace, prompt,
         model: task.model || DEFAULT_RUNNER_MODEL[execution.runner] || DEFAULT_CLAUDE_MODEL,
         reasoningEffort: (task.reasoningEffort || "high") as RunConfig["reasoningEffort"],
-        sandbox: orchestratorStore.getConfig().autonomousSandbox, approvalPolicy: orchestratorStore.getConfig().autonomousApprovalPolicy, planMode: false, askMode: false,
+        sandbox: cfg.autonomousSandbox === "workspace-write" ? DEFAULT_SANDBOX : cfg.autonomousSandbox,
+        approvalPolicy: cfg.autonomousApprovalPolicy, planMode: false, askMode: false,
         attachments: [], skills: [], agents: [],
       });
       return { runId: run.id, sessionId: run.sessionId };
