@@ -108,13 +108,8 @@ migrate:
 run: install-if-needed ensure-mcps stop-pm2-apps stop-dev-processes kill-ports
 	npm run dev
 
-deploy-start: install-if-needed install-pm2 ensure-mcps stop-pm2-apps stop-dev-processes kill-ports
-	@mkdir -p data/logs
-	npm run build
-	npm run migrate
-	API_PORT=$(API_PORT) WEB_PORT=$(WEB_PORT) TELEGRAM_MCP_PORT=$(TELEGRAM_MCP_PORT) IMAGE_MCP_PORT=$(IMAGE_MCP_PORT) HOST=$(HOST) NODE_ENV=production $(PM2_BIN) startOrReload $(PM2_ECOSYSTEM) --update-env
-	$(PM2_BIN) save
-	$(PM2_BIN) status
+deploy-start:
+	API_PORT=$(API_PORT) WEB_PORT=$(WEB_PORT) TELEGRAM_MCP_PORT=$(TELEGRAM_MCP_PORT) IMAGE_MCP_PORT=$(IMAGE_MCP_PORT) HOST=$(HOST) node scripts/deploy-safe.cjs
 
 deploy-stop: install-pm2 stop-pm2-apps
 	-$(PM2_BIN) save

@@ -173,11 +173,12 @@ const DEFAULT_CURSOR_MODELS: CursorModelInfo[] = [
 const DEFAULT_REASONING_EFFORT = normalizeReasoningEffort(process.env.DEFAULT_REASONING_EFFORT);
 const DEFAULT_SANDBOX = resolveDefaultSandboxMode();
 const MAX_CONCURRENT_RUNS = Number(process.env.MAX_CONCURRENT_RUNS || 8);
+const minimumMemoryReserveMb = !desktopMode && process.env.NODE_ENV === "production" ? 768 : 0;
 const runCapacity = new RunCapacity(path.join(dataDir, "run-capacity.json"), {
   maxConcurrentRuns: MAX_CONCURRENT_RUNS,
-  reserveMemoryMb: Number(process.env.RUN_MEMORY_RESERVE_MB || 0),
+  reserveMemoryMb: Math.max(minimumMemoryReserveMb, Number(process.env.RUN_MEMORY_RESERVE_MB || 0)),
   memoryPerRunMb: Number(process.env.RUN_MEMORY_PER_RUN_MB || 512),
-});
+}, undefined, undefined, minimumMemoryReserveMb);
 /**
  * Cursor often stays alive after the final reply (e.g. child servers).
  * Idle-complete is a fallback only when the turn looks settled (assistant
@@ -7370,6 +7371,7 @@ app.get("/api/health", (_req, res) => res.json(apiOk({
   uptimeSeconds: Math.floor(process.uptime()),
   memory: process.memoryUsage(),
   maxConcurrentRuns: runCapacity.getSettings().maxConcurrentRuns,
+  memoryGuard: { version: 1, admission: true, streamBackpressure: true },
   capacity: runManager.capacityStatus(),
 })));
 app.get("/api/system/run-capacity", (_req, res) => res.json(apiOk(runManager.capacityStatus())));

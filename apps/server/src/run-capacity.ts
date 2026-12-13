@@ -42,21 +42,28 @@ export class RunCapacity {
   private reservations: number[] = [];
 
   constructor(private readonly settingsPath: string, defaults: CapacitySettings,
-    private readonly sample = readContainerMemory, private readonly now = Date.now) {
-    this.settings = validate(defaults);
+    private readonly sample = readContainerMemory, private readonly now = Date.now,
+    private readonly minimumReserveMemoryMb = 0) {
+    this.settings = this.validateSettings(defaults);
+  }
+
+  private validateSettings(value: unknown): CapacitySettings {
+    const settings = validate(value);
+    if (settings.reserveMemoryMb < this.minimumReserveMemoryMb) throw new Error(`Memory reserve must be at least ${this.minimumReserveMemoryMb} MiB on this deployment.`);
+    return settings;
   }
 
   getSettings(): CapacitySettings {
     if (this.now() - this.lastRead >= 1000) {
       this.lastRead = this.now();
-      try { this.settings = validate(JSON.parse(fs.readFileSync(this.settingsPath, "utf8"))); }
+      try { this.settings = this.validateSettings(JSON.parse(fs.readFileSync(this.settingsPath, "utf8"))); }
       catch { /* Missing/invalid updates retain the last valid policy. */ }
     }
     return { ...this.settings };
   }
 
   update(value: unknown): CapacitySettings {
-    const next = validate(value);
+    const next = this.validateSettings(value);
     fs.mkdirSync(path.dirname(this.settingsPath), { recursive: true });
     const temp = `${this.settingsPath}.${process.pid}.tmp`;
     fs.writeFileSync(temp, JSON.stringify(next, null, 2) + "\n", { mode: 0o600 });
@@ -75,8 +82,14 @@ export class RunCapacity {
     const reserved = this.reservations.length * settings.memoryPerRunMb * MiB;
     const memory = settings.reserveMemoryMb > 0 ? this.sample() : null;
     const available = memory ? Math.max(0, memory.limit - memory.used + memory.reclaimable - reserved) : null;
-    let reason: "slots" | "memory" | "host-memory" | "metrics-unavailable" | null = null;
-    if (activeRuns >= settings.maxConcurrentRuns) reason = "slots";
+    let draining = false;
+    try {
+      const lease = JSON.parse(fs.readFileSync(path.join(path.dirname(this.settingsPath), "deployment-drain.json"), "utf8"));
+      draining = Number.isFinite(lease.expiresAt) && lease.expiresAt > this.now();
+    } catch { /* No deployment lease. */ }
+    let reason: "deployment" | "slots" | "memory" | "host-memory" | "metrics-unavailable" | null = null;
+    if (draining) reason = "deployment";
+    else if (activeRuns >= settings.maxConcurrentRuns) reason = "slots";
     else if (settings.reserveMemoryMb > 0) {
       if (!memory) reason = "metrics-unavailable";
       else if (available! < (settings.reserveMemoryMb + settings.memoryPerRunMb) * MiB) reason = "memory";

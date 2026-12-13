@@ -2,6 +2,7 @@ const path = require('node:path');
 const dotenv = require('dotenv');
 
 const root = path.resolve(__dirname, '..', '..');
+require('../verify-memory-guard.cjs').verifyMemoryGuard(root);
 dotenv.config({ path: path.join(root, '.env') });
 
 const apiPort = String(process.env.API_PORT || '9001');

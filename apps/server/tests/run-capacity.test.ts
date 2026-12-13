@@ -70,3 +70,22 @@ test("local deployments can retain slot-only admission without Linux cgroups", t
   const policy = new RunCapacity(file, { ...defaults, reserveMemoryMb: 0 }, () => null);
   assert.equal(policy.status(3).canStart, true);
 });
+
+
+test("production policy cannot be disabled by rewritten env or a stale saved setting", t => {
+  const { file, defaults } = setup(t);
+  fs.writeFileSync(file, JSON.stringify({ ...defaults, reserveMemoryMb: 0 }));
+  const policy = new RunCapacity(file, defaults, () => null, Date.now, 768);
+  assert.equal(policy.getSettings().reserveMemoryMb, 768);
+  assert.equal(policy.status(2).reason, "metrics-unavailable");
+  assert.throws(() => policy.update({ ...defaults, reserveMemoryMb: 0 }), /at least 768/);
+});
+
+test("deployment lease pauses new starts, preserves active runs and expires safely", t => {
+  const { file, policy, advance } = setup(t);
+  fs.writeFileSync(path.join(path.dirname(file), "deployment-drain.json"), JSON.stringify({ expiresAt: 1000 }));
+  assert.equal(policy.status(2).reason, "deployment");
+  assert.equal(policy.status(2).activeRuns, 2);
+  advance(1001);
+  assert.equal(policy.status(2).canStart, true);
+});
