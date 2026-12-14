@@ -201,7 +201,9 @@ export class TaskOrchestrator {
   private maybeRetry(exec: TaskExecution): void {
     let task: Task;
     try { task = this.deps.tasks.getTask(exec.projectId, exec.taskId); } catch { return; }
-    if (TERMINAL.has(task.status)) return;
+    // A human has already requested a fresh run. An older failure must not
+    // replace that READY state; the active lease still gates the next start.
+    if (task.status === "READY" || TERMINAL.has(task.status)) return;
     this.safeStatus(exec, "FAILED", `Execution attempt ${exec.attempt} failed.`);
     if (exec.attempt < task.maxAttempts) this.safeStatus(exec, "QUEUED", `Requeued for retry (attempt ${exec.attempt + 1} of ${task.maxAttempts}).`);
   }

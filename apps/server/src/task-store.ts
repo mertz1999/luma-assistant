@@ -241,11 +241,11 @@ export class TaskStore {
       throw new ProjectError("This task requires human review before completion or deployment. Request review (NEEDS_HUMAN_REVIEW) instead.", 403);
   }
 
-  private lifecycle(projectId: string, id: string, actor: TaskActor, mutate: (before: Task) => { note: string; kind: TaskLifecycleKind; fromStatus: TaskStatus | null }): Task {
+  private lifecycle(projectId: string, id: string, actor: TaskActor, mutate: (before: Task) => { note: string; kind: TaskLifecycleKind; fromStatus: TaskStatus | null }, allowInactive = false): Task {
     this.requireProject(projectId);
     const outcome = this.db.transaction(() => {
       const before = this.taskRow(projectId, id);
-      if (before.status === "CANCELLED" || before.archivedAt !== null) throw new ProjectError("This task is cancelled or archived and cannot change state.", 409);
+      if (!allowInactive && (before.status === "CANCELLED" || before.archivedAt !== null)) throw new ProjectError("This task is cancelled or archived and cannot change state.", 409);
       const { note, kind, fromStatus } = mutate(before);
       const after = this.taskRow(projectId, id);
       this.recordEvent(after, kind, fromStatus, note, actor);
@@ -264,14 +264,24 @@ export class TaskStore {
 
   updateStatus(projectId: string, id: string, input: unknown, actor: TaskActor = userActor): Task {
     const data = statusUpdateSchema.parse(input);
+    // A human can explicitly reopen any task for another run. AI lifecycle rules
+    // remain unchanged, and executions/leases are never cancelled or released here.
+    const resetReady = actor.kind === "user" && data.status === "READY";
     return this.lifecycle(projectId, id, actor, before => {
-      this.assertTransition(before.status, data.status);
+      if (!resetReady) this.assertTransition(before.status, data.status);
       this.assertStatusPermission(before, data.status, actor);
       const sets: Record<string, unknown> = { status: data.status };
       if (data.status !== "BLOCKED") sets.blocker = null;
+      if (before.status === "QUEUED" && data.status === "IN_PROGRESS") sets.progress = 0;
+      if (resetReady) {
+        sets.progress = 0;
+        sets.review_status = "NONE";
+        sets.cancelled_at = null;
+        sets.archived_at = null;
+      }
       this.bump(projectId, id, sets);
-      return { note: data.note, kind: "status", fromStatus: before.status };
-    });
+      return { note: data.note || (resetReady ? "Returned to READY for another run." : ""), kind: "status", fromStatus: before.status };
+    }, resetReady);
   }
 
   reportProgress(projectId: string, id: string, input: unknown, actor: TaskActor = userActor): Task {

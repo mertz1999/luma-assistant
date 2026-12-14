@@ -12,7 +12,7 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm run build -w @luma/shared
       - run: npm run test:memory
-      - run: node --import tsx --test apps/server/tests/session-list.test.ts apps/web/tests/task-project-scope.test.ts
+      - run: node --import tsx --test apps/server/tests/session-list.test.ts apps/server/tests/task-lifecycle.test.ts apps/server/tests/orchestrator.test.ts apps/web/tests/task-project-scope.test.ts
       - run: npm run typecheck -w @luma/web
       - run: npm run build -w @luma/server
       - run: npm run verify:memory-guard

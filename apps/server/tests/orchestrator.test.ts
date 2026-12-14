@@ -116,6 +116,32 @@ test("pause, emergency stop and manual run behave correctly", () => {
   } finally { h.close(); }
 });
 
+test("returning a running task to READY preserves all live executions and waits before rerunning", () => {
+  const h = setup();
+  try {
+    const task = h.ready("Run again", { maxAttempts: 1 });
+    const other = h.ready("Unrelated work");
+    assert.equal(h.orch.tick(), 2);
+    const original = h.store.activeExecutions().find(e => e.taskId === task.id)!;
+    const unrelated = h.store.activeExecutions().find(e => e.taskId === other.id)!;
+    h.tasks.updateStatus(h.project.id, task.id, { status: "READY" }, { kind: "user" });
+    assert.equal(h.orch.tick(), 0, "active lease prevents a parallel duplicate");
+    assert.throws(() => h.orch.runTaskNow(h.project.id, task.id), /active execution/);
+    assert.equal(h.store.getExecution(original.id).status, "running");
+    assert.equal(h.store.getExecution(unrelated.id).status, "running");
+    assert.deepEqual(h.runner.stopped, []);
+    h.tasks.reportProgress(h.project.id, task.id, { progress: 75 }, { kind: "session", runId: original.runId! });
+    h.orch.pause();
+    h.orch.onRunOutcome(original.runId!, "failed", "old run failed after manual reset");
+    assert.equal(h.tasks.getTask(h.project.id, task.id).status, "READY", "old outcome does not overwrite explicit rerun request");
+    h.orch.resume();
+    assert.equal(h.runner.started.filter(r => r.taskId === task.id).length, 2, "one fresh execution starts");
+    assert.equal(h.tasks.getTask(h.project.id, task.id).progress, 0, "old progress is cleared again when the fresh run starts");
+    assert.equal(h.store.getExecution(unrelated.id).status, "running");
+    assert.deepEqual(h.runner.stopped, []);
+  } finally { h.close(); }
+});
+
 test("schedule window gates autonomous starts; recover requeues orphaned executions", () => {
   const h = setup({ schedule: { enabled: true, timezone: "UTC", start: "22:00", end: "06:00", days: [0, 1, 2, 3, 4, 5, 6] } });
   try {

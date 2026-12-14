@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ProjectStore, ProjectError } from "../src/project-store.js";
 import { TaskStore } from "../src/task-store.js";
+import { taskStatusSchema } from "@luma/shared";
 
 const status = (code: number) => (error: unknown) => error instanceof ProjectError && error.status === code;
 const ai = { kind: "session" as const, sessionId: "sess-1", runId: "run-1" };
@@ -11,7 +12,7 @@ function setup() {
   const projects = new ProjectStore(":memory:");
   const tasks = new TaskStore(projects.db);
   const project = projects.createProject({ name: "P", instructions: "", allowAgentMemory: true });
-  return { tasks, project, close: () => projects.close() };
+  return { projects, tasks, project, close: () => projects.close() };
 }
 
 test("valid transitions are recorded with provenance; invalid transitions are rejected", () => {
@@ -27,6 +28,42 @@ test("valid transitions are recorded with provenance; invalid transitions are re
     assert.equal(history[0].toStatus, "IN_PROGRESS"); assert.equal(history[0].kind, "status");
     assert.deepEqual(history[0].actor, ai);
     assert.equal(history.at(-1)!.kind, "create", "creation is the first recorded event");
+  } finally { close(); }
+});
+
+test("a human can return every task status to READY without losing history or deployment facts", () => {
+  const { projects, tasks, project, close } = setup();
+  try {
+    for (const from of taskStatusSchema.options) {
+      const task = tasks.createTask(project.id, { title: `Reopen ${from}`, spec: "Keep this specification", requiresHumanReview: true });
+      projects.db.prepare("UPDATE tasks SET status = ?, progress = 80, blocker = 'Old blocker', review_status = 'APPROVED', deployment_status = 'DEPLOYED', cancelled_at = 1, archived_at = 1 WHERE id = ?").run(from, task.id);
+      const ready = tasks.updateStatus(project.id, task.id, { status: "READY", note: "Run again" }, human);
+      assert.equal(ready.status, "READY", from);
+      assert.equal(ready.progress, 0);
+      assert.equal(ready.blocker, null);
+      assert.equal(ready.reviewStatus, "NONE", "new work requires fresh approval");
+      assert.equal(ready.cancelledAt, null);
+      assert.equal(ready.archivedAt, null);
+      assert.equal(ready.deploymentStatus, "DEPLOYED", "deployment facts remain independent");
+      assert.equal(ready.spec, task.spec);
+      assert.equal(ready.specRevision, task.specRevision);
+      assert.ok(tasks.statusHistory(project.id, task.id).some(e => e.fromStatus === from && e.toStatus === "READY" && e.note === "Run again" && e.actor.kind === "user"));
+    }
+  } finally { close(); }
+});
+
+test("READY override does not give AI sessions permission to reopen active, terminal or archived tasks", () => {
+  const { projects, tasks, project, close } = setup();
+  try {
+    for (const from of ["IN_PROGRESS", "TESTING", "COMPLETED", "DEPLOYED", "CANCELLED"]) {
+      const task = tasks.createTask(project.id, { title: from });
+      projects.db.prepare("UPDATE tasks SET status = ? WHERE id = ?").run(from, task.id);
+      assert.throws(() => tasks.updateStatus(project.id, task.id, { status: "READY" }, ai), status(409));
+      assert.equal(tasks.getTask(project.id, task.id).status, from);
+    }
+    const archived = tasks.createTask(project.id, { title: "Archived" });
+    tasks.archiveTask(project.id, archived.id, { expectedRevision: archived.revision });
+    assert.throws(() => tasks.updateStatus(project.id, archived.id, { status: "READY" }, ai), status(409));
   } finally { close(); }
 });
 
