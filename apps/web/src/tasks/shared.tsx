@@ -25,8 +25,8 @@ const STATUS_TONE: Partial<Record<TaskStatus, string>> = {
   DEPLOYING: "text-brand", DEPLOYED: "text-emerald-600", FAILED: "text-danger-fg",
   PAUSED: "text-foreground/60", CANCELLED: "text-foreground/60", ROLLED_BACK: "text-danger-fg",
 };
-export function StatusBadge({ status }: { status: TaskStatus }): JSX.Element {
-  return <Badge className={cn("border-current/30", STATUS_TONE[status] ?? "text-foreground/70")}>{status.replace(/_/g, " ")}</Badge>;
+export function StatusBadge({ status, label }: { status: TaskStatus; label?: string }): JSX.Element {
+  return <Badge className={cn("border-current/30", STATUS_TONE[status] ?? "text-foreground/70", label && "font-sans text-xs normal-case tracking-normal")}>{label || status.replace(/_/g, " ")}</Badge>;
 }
 
 const PRIORITY_TONE: Record<string, string> = {

@@ -1,3 +1,4 @@
+import { findSessionTarget } from "@/lib/session-target";
 import { Extensions, NativeRequestDialog } from "./components/Extensions";
 import { findExtensionToken } from "./lib/extensions";
 import { ModelCatalogContext, ModelCatalogRefresh, ModelCatalogNotice, ModelEffortOptions, useModelCatalogState, useModelOptions } from "./lib/model-catalog";
@@ -2062,6 +2063,22 @@ function ToolEntryGroup({
 }
 
 export function App(): JSX.Element {
+  const sessionLink = useRef(new URLSearchParams(window.location.search));
+  const sessionPopup = sessionLink.current.get("sessionPopup") === "1";
+  const sessionLinkResolvedId = useRef<string | null>(null);
+  const [sessionLinkError, setSessionLinkError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!sessionPopup || window.parent === window) return;
+    const close = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      const nested = document.querySelectorAll('[role="dialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]');
+      if ([...nested].some(node => node.getClientRects().length > 0)) return;
+      event.preventDefault(); event.stopPropagation();
+      window.parent.postMessage({ type: "luma:close-task-session" }, window.location.origin);
+    };
+    window.addEventListener("keydown", close, true);
+    return () => window.removeEventListener("keydown", close, true);
+  }, [sessionPopup]);
   const {
     selectedRunId,
     setSelectedRunId,
@@ -3104,17 +3121,54 @@ export function App(): JSX.Element {
 
   async function loadSessionList(): Promise<void> {
     setLoading(true);
+    if (sessionPopup) setSessionLinkError(null);
     setLoadingRunList(true);
     try {
       const includeHistory = showAllHistoryRef.current;
       const listPayload = await getSessionList(runListPageSize, null, includeHistory, { grouped: true });
       if (includeHistory !== showAllHistoryRef.current) return;
-      const normalizedItems = normalizeSessionItems(listPayload.items);
+      let normalizedItems = normalizeSessionItems(listPayload.items);
+      const requestedId = sessionLink.current.get("session");
+      const requestedRun = sessionLink.current.get("sessionRun");
+      if (requestedId) {
+        setSessionLinkError(null);
+        let lookupFailed = false;
+        let requested = normalizedItems.find(item => item.id === requestedId || (requestedRun && item.latestRunId === requestedRun));
+        if (!requested) {
+          try {
+            requested = await findSessionTarget({ sessionId: requestedId, runId: requestedRun },
+              cursor => getSessionList(200, cursor, false, { projectId: sessionLink.current.get("sessionProject") || undefined }),
+              requestedRun ? async () => {
+                const { run } = await getRun(requestedRun);
+                return [run.sessionId, run.threadId, run.config.memorySessionId].filter((id): id is string => Boolean(id));
+              } : undefined) || undefined;
+          } catch { lookupFailed = true; }
+          if (includeHistory !== showAllHistoryRef.current) return;
+          if (requested) normalizedItems = normalizeSessionItems([...normalizedItems, requested]);
+        }
+        if (requested) {
+          sessionLinkResolvedId.current = requested.id;
+          setSelectedSessionId(requested.id);
+          setSelectedRunId(requested.latestRunId);
+          setIsDraftSession(false);
+          modelControlsTouchedRef.current = true;
+          applyRunConfigToControls(requested.runner, requested.model, requested.reasoningEffort);
+          if (!sessionPopup) {
+            const url = new URL(window.location.href);
+            for (const key of ["session", "sessionRun", "sessionProject"]) {
+              url.searchParams.delete(key);
+              sessionLink.current.delete(key);
+            }
+            window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
+          }
+        } else setSessionLinkError(lookupFailed ? "This session could not be loaded. Try again." : "This session is unavailable. It may have been deleted or archived.");
+      }
       setRunItems(normalizedItems);
       loadedProjectPages.current.clear();
       setProjectSessionLimits({});
       setProjectSessionCursors(listPayload.projectCursors || {});
       const sessions = buildSessionCards(normalizedItems);
+      if (requestedId) return;
       if (isDraftSessionRef.current) return;
       if (selectedSessionIdRef.current) {
         const current = sessions.find((session) => session.id === selectedSessionIdRef.current);
@@ -3133,6 +3187,9 @@ export function App(): JSX.Element {
       }
       setSelectedSessionId(null);
       setSelectedRunId(null);
+    } catch (error) {
+      if (sessionPopup) setSessionLinkError("This session could not be loaded. Try again.");
+      else throw error;
     } finally {
       setLoadingRunList(false);
       setLoading(false);
@@ -3227,7 +3284,7 @@ export function App(): JSX.Element {
     const payload = await getSessionList(runListPageSize, null, includeHistory, { grouped: true });
     if (includeHistory !== showAllHistoryRef.current) return;
     const normalizedItems = normalizeSessionItems(payload.items);
-    setRunItems(prev => normalizeSessionItems([...prev.filter(item => loadedProjectPages.current.has(item.projectId || "inbox") || item.id === selectedSessionIdRef.current), ...normalizedItems]));
+    setRunItems(prev => normalizeSessionItems([...prev.filter(item => loadedProjectPages.current.has(item.projectId || "inbox") || item.id === selectedSessionIdRef.current || item.id === sessionLinkResolvedId.current), ...normalizedItems]));
     setProjectSessionCursors(prev => ({ ...payload.projectCursors, ...Object.fromEntries(Object.entries(prev).filter(([key]) => loadedProjectPages.current.has(key))) }));
 
     if (isDraftSessionRef.current) return;
@@ -4790,8 +4847,12 @@ export function App(): JSX.Element {
     );
   }
 
-  const showContextDock = rightDockOpen && !remoteWorkspaceOpen;
-  const desktopGridColumns = leftSidebarOpen
+  if (sessionPopup && sessionLinkError) return <div className="flex h-[100dvh] items-center justify-center bg-background p-6 text-foreground"><div role="alert" className="max-w-sm text-center"><p className="mb-3 text-sm">{sessionLinkError}</p><Button size="sm" onClick={() => void loadSessionList()}>Try again</Button></div></div>;
+
+  if (sessionPopup && loading) return <div role="status" aria-label="Loading session" className="h-[100dvh] space-y-5 bg-background p-6"><span className="sr-only">Loading session…</span><div className="ml-auto h-12 w-2/3 rounded-md bg-control motion-safe:animate-pulse" /><div className="h-20 w-4/5 rounded-md bg-control motion-safe:animate-pulse" /></div>;
+
+  const showContextDock = !sessionPopup && rightDockOpen && !remoteWorkspaceOpen;
+  const desktopGridColumns = sessionPopup ? "lg:grid-cols-1" : leftSidebarOpen
     ? showContextDock
       ? "lg:grid-cols-[382px_minmax(0,1fr)_410px]"
       : "lg:grid-cols-[382px_minmax(0,1fr)]"
@@ -4850,7 +4911,7 @@ export function App(): JSX.Element {
     }}>
     <ModelCatalogContext.Provider value={modelCatalogState}>
     <div className="h-[100dvh] w-full overflow-hidden bg-background text-[color:var(--text)]">
-      <header className="fixed inset-x-0 top-0 z-20 bg-surface-1/95 px-2 py-1 shadow-[0_14px_30px_-24px_rgba(0,0,0,0.9)] lg:hidden">
+      <header className={cn("fixed inset-x-0 top-0 z-20 bg-surface-1/95 px-2 py-1 shadow-[0_14px_30px_-24px_rgba(0,0,0,0.9)] lg:hidden", sessionPopup && "hidden")}>
         <div className="mx-auto flex min-h-10 max-w-7xl items-center justify-between gap-1">
           <div className="flex items-center gap-1">
             <Button size="sm" variant="ghost" onClick={() => setMobileThreadsOpen(true)}>
@@ -4894,11 +4955,11 @@ export function App(): JSX.Element {
 
       <div
         className={cn(
-          "grid h-full min-h-0 grid-cols-1 pt-12 lg:gap-2 lg:p-2 lg:pt-2",
+          sessionPopup ? "grid h-full min-h-0 grid-cols-1" : "grid h-full min-h-0 grid-cols-1 pt-12 lg:gap-2 lg:p-2 lg:pt-2",
           desktopGridColumns,
         )}
       >
-        {leftSidebarOpen ? (
+        {leftSidebarOpen && !sessionPopup ? (
         <aside className="hidden min-h-0 flex-col overflow-hidden rounded-lg bg-surface-1 shadow-[10px_0_26px_-26px_rgba(0,0,0,0.9)] lg:flex">
           {remoteSidebar ?? <SessionsPanel
             sessions={filteredSessions}
@@ -4983,6 +5044,7 @@ export function App(): JSX.Element {
             askMode={askMode}
             setAskMode={setAskMode}
             rightPanelTab={rightPanelTab}
+            compact={sessionPopup}
             rightDockOpen={rightDockOpen}
             onOpenRightPanel={(tab) => {
               setRightPanelTab(tab);
@@ -5941,6 +6003,7 @@ type CenterPanelProps = {
   askMode: boolean;
   setAskMode: (value: boolean) => void;
   rightPanelTab: DockTab;
+  compact?: boolean;
   rightDockOpen: boolean;
   onOpenRightPanel: (tab: DockTab) => void;
   leftSidebarOpen: boolean;
@@ -6304,7 +6367,7 @@ function CenterPanel(props: CenterPanelProps): JSX.Element {
 
   return (
     <>
-      <div className={chatHeaderClass}>
+      <div className={cn(chatHeaderClass, props.compact && "!hidden")}>
         <div className="flex min-w-0 items-center gap-2">
           {!props.leftSidebarOpen ? (
             <Button
