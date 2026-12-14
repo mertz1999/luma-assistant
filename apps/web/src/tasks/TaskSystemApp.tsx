@@ -1,9 +1,11 @@
+import { loadStoredAuthSession } from "@/App";
+import { setApiAuthToken } from "@/lib/api";
 import { useState, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
-import type { ExecutionConfig } from "@luma/shared";
+import type { ExecutionConfig, Project } from "@luma/shared";
 import { useUiStore } from "@/store/useUiStore";
 import { taskApi } from "./api";
 import { TasksView } from "./TasksView";
@@ -13,6 +15,17 @@ const SECTIONS = ["Dashboard", "Tasks", "Backlog", "Scheduler", "Active Workers"
 type Section = (typeof SECTIONS)[number];
 
 export function TaskSystemApp(): JSX.Element {
+  // Direct board links/reloads must restore the same cloud login as the main app.
+  useState(() => {
+    const session = loadStoredAuthSession();
+    if (session) setApiAuthToken(session.token);
+    return null;
+  });
+  useEffect(() => {
+    const signIn = () => { window.location.hash = "#/"; };
+    window.addEventListener("luma:unauthorized", signIn);
+    return () => window.removeEventListener("luma:unauthorized", signIn);
+  }, []);
   useTaskSystemLiveUpdates();
   const theme = useUiStore(state => state.theme);
   const toggleTheme = useUiStore(state => state.toggleTheme);
@@ -23,16 +36,16 @@ export function TaskSystemApp(): JSX.Element {
     root.setAttribute("data-theme", theme);
     root.classList.toggle("dark", theme === "dark");
   }, [theme]);
-  const [section, setSection] = useState<Section>("Dashboard");
+  const [section, setSection] = useState<Section>("Tasks");
   const projects = useQuery({ queryKey: ["tasks", "projects"], queryFn: taskApi.listProjects });
   const [projectId, setProjectId] = useState<string>("");
   const notifications = useQuery({ queryKey: ["tasks", "notifications"], queryFn: () => taskApi.notifications(), refetchInterval: 30000 });
 
-  const active = projectId || projects.data?.[0]?.id || "";
+  const active = projectId;
 
   return (
     <div className="flex h-screen bg-background text-foreground">
-      <aside className="flex w-52 shrink-0 flex-col border-r border-card-border p-3">
+      <aside className="flex w-36 shrink-0 sm:w-52 flex-col border-r border-card-border p-3">
         <a href="#/" className="mb-4 text-xs text-foreground/60 hover:text-foreground">← Back to Luma</a>
         <div className="mb-2 text-sm font-semibold">Task System</div>
         <nav className="space-y-0.5">
@@ -45,9 +58,10 @@ export function TaskSystemApp(): JSX.Element {
         </nav>
       </aside>
 
-      <main className="flex-1 overflow-y-auto p-5">
-        <div className="mb-4 flex items-center gap-3">
-          <select value={active} onChange={e => setProjectId(e.target.value)} className="h-8 rounded-md border border-card-border bg-control px-2 text-sm">
+      <main className="min-w-0 flex-1 overflow-y-auto p-3 sm:p-5">
+        <div className="mb-4 flex flex-wrap items-center gap-3">
+          <select aria-label="Project filter" value={active} onChange={e => setProjectId(e.target.value)} className="h-8 rounded-md border border-card-border bg-control px-2 text-sm">
+            <option value="">ALL — All projects</option>
             {(projects.data ?? []).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
           <NotificationBell />
@@ -55,10 +69,9 @@ export function TaskSystemApp(): JSX.Element {
             {theme === "dark" ? "☾ Dark" : "☀ Light"}
           </button>
         </div>
-        {!active ? <Empty>No projects yet. Create a project in Luma first.</Empty>
-          : section === "Dashboard" ? <Dashboard projectId={active} />
-          : section === "Tasks" ? <TasksView projectId={active} />
-          : section === "Backlog" ? <Backlog projectId={active} />
+        {section === "Dashboard" ? <Dashboard projectId={active} />
+          : section === "Tasks" ? <TasksView key={active || "all"} projectId={active} projects={projects.data ?? []} />
+          : section === "Backlog" ? <Backlog key={active || "all"} projectId={active} projects={projects.data ?? []} />
           : section === "Scheduler" ? <Scheduler />
           : section === "Active Workers" ? <Workers />
           : section === "Review Center" ? <ReviewCenter projectId={active} />
@@ -116,19 +129,21 @@ function StatusChip({ on }: { on: boolean }): JSX.Element {
   return <span className={cn("rounded-full px-2 py-0.5 text-xs", on ? "bg-emerald-500/15 text-emerald-600" : "bg-control text-foreground/60")}>{on ? "Running" : "Idle"}</span>;
 }
 
-function Backlog({ projectId }: { projectId: string }): JSX.Element {
+function Backlog({ projectId, projects }: { projectId: string; projects: Project[] }): JSX.Element {
   const client = useQueryClient();
   const items = useQuery({ queryKey: ["tasks", "backlog", projectId], queryFn: () => taskApi.listBacklog(projectId) });
   const [title, setTitle] = useState("");
   const invalidate = () => client.invalidateQueries({ queryKey: ["tasks"] });
-  const add = useMutation({ mutationFn: () => taskApi.addBacklog(projectId, { title }), onSuccess: () => { setTitle(""); invalidate(); } });
-  const convert = useMutation({ mutationFn: (id: string) => taskApi.convertBacklog(projectId, id), onSuccess: invalidate });
+  const [targetProject, setTargetProject] = useState(projectId);
+  const add = useMutation({ mutationFn: () => taskApi.addBacklog(targetProject, { title }), onSuccess: () => { setTitle(""); invalidate(); } });
+  const convert = useMutation({ mutationFn: (item: { id: string; projectId: string }) => taskApi.convertBacklog(item.projectId, item.id), onSuccess: invalidate });
   return (
     <div>
       <SectionTitle title="Backlog" />
       <div className="mb-3 flex gap-2">
+        {!projectId ? <select aria-label="Backlog project" value={targetProject} onChange={e => setTargetProject(e.target.value)} className="h-8 rounded-md border border-card-border bg-control px-2 text-sm"><option value="">Choose project…</option>{projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select> : null}
         <input value={title} onChange={e => setTitle(e.target.value)} placeholder="Quick idea / bug / improvement…" className="h-8 flex-1 rounded-md border border-card-border bg-control px-2 text-sm" />
-        <Button size="sm" disabled={!title.trim() || add.isPending} onClick={() => add.mutate()}>Add</Button>
+        <Button size="sm" disabled={!targetProject || !title.trim() || add.isPending} onClick={() => add.mutate()}>Add</Button>
       </div>
       {!items.data?.length ? <Empty>Backlog is empty.</Empty> : (
         <div className="space-y-2">
@@ -136,7 +151,7 @@ function Backlog({ projectId }: { projectId: string }): JSX.Element {
             <Card key={i.id}><CardContent className="flex items-center justify-between py-2.5">
               <div><div className="text-sm font-medium">{i.title}</div>{i.note && <div className="text-xs text-foreground/60">{i.note}</div>}</div>
               <div className="flex items-center gap-2"><PriorityBadge priority={i.priority} />
-                {i.status === "open" ? <Button size="sm" variant="ghost" disabled={convert.isPending} onClick={() => convert.mutate(i.id)}>Convert to task</Button>
+                {i.status === "open" ? <Button size="sm" variant="ghost" disabled={convert.isPending} onClick={() => convert.mutate(i)}>Convert to task</Button>
                   : <span className="text-xs text-foreground/60">{i.status}</span>}</div>
             </CardContent></Card>
           ))}
@@ -241,7 +256,7 @@ function Workers(): JSX.Element {
 function ReviewCenter({ projectId }: { projectId: string }): JSX.Element {
   const client = useQueryClient();
   const approvals = useQuery({ queryKey: ["tasks", "approvals", projectId], queryFn: () => taskApi.listApprovals(projectId, "requested") });
-  const decide = useMutation({ mutationFn: ({ id, decision }: { id: string; decision: string }) => taskApi.decideApproval(projectId, id, decision), onSuccess: () => client.invalidateQueries({ queryKey: ["tasks"] }) });
+  const decide = useMutation({ mutationFn: ({ id, projectId: owner, decision }: { id: string; projectId: string; decision: string }) => taskApi.decideApproval(owner, id, decision), onSuccess: () => client.invalidateQueries({ queryKey: ["tasks"] }) });
   return (
     <div>
       <SectionTitle title="Review Center" />
@@ -252,9 +267,9 @@ function ReviewCenter({ projectId }: { projectId: string }): JSX.Element {
             <div className="mb-2 text-sm">{a.summary}</div>
             {a.proposedAction && <div className="mb-2 rounded-md bg-control/50 p-2 text-xs">Proposed: {a.proposedAction}</div>}
             <div className="flex gap-2">
-              <Button size="sm" onClick={() => decide.mutate({ id: a.id, decision: "approved" })}>Approve</Button>
-              <Button size="sm" variant="ghost" onClick={() => decide.mutate({ id: a.id, decision: "changes_requested" })}>Request changes</Button>
-              <Button size="sm" variant="danger" onClick={() => decide.mutate({ id: a.id, decision: "rejected" })}>Reject</Button>
+              <Button size="sm" onClick={() => decide.mutate({ id: a.id, projectId: a.projectId, decision: "approved" })}>Approve</Button>
+              <Button size="sm" variant="ghost" onClick={() => decide.mutate({ id: a.id, projectId: a.projectId, decision: "changes_requested" })}>Request changes</Button>
+              <Button size="sm" variant="danger" onClick={() => decide.mutate({ id: a.id, projectId: a.projectId, decision: "rejected" })}>Reject</Button>
             </div>
           </CardContent></Card>
         ))}</div>

@@ -3,22 +3,23 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
-import type { Task, TaskStatus } from "@luma/shared";
+import type { Task, TaskStatus, Project } from "@luma/shared";
 import { taskApi } from "./api";
 import { StatusBadge, PriorityBadge, TASK_STATUSES, KANBAN_COLUMNS, PRIORITIES, relativeTime, Empty, SectionTitle } from "./shared";
 
-export function TasksView({ projectId }: { projectId: string }): JSX.Element {
+export function TasksView({ projectId, projects }: { projectId: string; projects: Project[] }): JSX.Element {
   const client = useQueryClient();
-  const [view, setView] = useState<"table" | "kanban">("table");
+  const [view, setView] = useState<"table" | "kanban">("kanban");
   const [statusFilter, setStatusFilter] = useState("");
   const [query, setQuery] = useState("");
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<{ id: string; projectId: string } | null>(null);
   const [creating, setCreating] = useState(false);
 
-  const params: Record<string, string> = {};
+  const params: Record<string, string> = { includeCancelled: "1" };
   if (statusFilter) params.status = statusFilter;
   if (query) params.q = query;
-  const tasks = useQuery({ queryKey: ["tasks", "list", projectId, params], queryFn: () => taskApi.listTasks(projectId, params) });
+  const tasks = useQuery({ queryKey: ["tasks", "list", projectId, params], queryFn: ({ signal }) => taskApi.listTasks(projectId, params, signal) });
+  const projectNames = !projectId ? Object.fromEntries(projects.map(p => [p.id, p.name])) : undefined;
   const invalidate = () => client.invalidateQueries({ queryKey: ["tasks"] });
 
   return (
@@ -27,7 +28,7 @@ export function TasksView({ projectId }: { projectId: string }): JSX.Element {
         <div className="flex items-center gap-2">
           <div className="flex rounded-md border border-card-border">
             {(["table", "kanban"] as const).map(v => (
-              <button key={v} onClick={() => setView(v)} className={cn("px-3 py-1 text-xs capitalize", view === v ? "bg-control-hover text-foreground" : "text-foreground/60")}>{v}</button>
+              <button key={v} aria-pressed={view === v} onClick={() => setView(v)} className={cn("px-3 py-1 text-xs capitalize", view === v ? "bg-control-hover text-foreground" : "text-foreground/60")}>{v}</button>
             ))}
           </div>
           <Button size="sm" onClick={() => setCreating(true)}>New task</Button>
@@ -35,37 +36,39 @@ export function TasksView({ projectId }: { projectId: string }): JSX.Element {
       } />
 
       <div className="mb-3 flex flex-wrap items-center gap-2">
-        <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search title/spec…" className="h-8 w-56 rounded-md border border-card-border bg-control px-2 text-sm" />
-        <select value={statusFilter} onChange={e => setStatusFilter(e.target.value)} className="h-8 rounded-md border border-card-border bg-control px-2 text-sm">
+        <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search title/spec…" className="h-8 w-full rounded-md sm:w-56 border border-card-border bg-control px-2 text-sm" />
+        <select aria-label="Task status" value={statusFilter} onChange={e => setStatusFilter(e.target.value)} className="h-8 rounded-md border border-card-border bg-control px-2 text-sm">
           <option value="">All statuses</option>
           {TASK_STATUSES.map(s => <option key={s} value={s}>{s.replace(/_/g, " ")}</option>)}
         </select>
       </div>
 
-      {creating && <CreateTask projectId={projectId} onDone={() => { setCreating(false); invalidate(); }} />}
+      {creating && <CreateTask projectId={projectId} projects={projects} onDone={() => { setCreating(false); invalidate(); }} />}
 
       {tasks.isLoading ? <Empty>Loading…</Empty>
+        : tasks.isError ? <Empty><span role="alert">Could not load tasks: {(tasks.error as Error).message}</span><Button size="sm" variant="ghost" onClick={() => void tasks.refetch()}>Retry</Button></Empty>
         : !tasks.data?.length ? <Empty>No tasks yet. Create one to get started.</Empty>
         : view === "table"
-          ? <TaskTable tasks={tasks.data} onOpen={setSelected} />
-          : <Kanban tasks={tasks.data} onOpen={setSelected} />}
+          ? <TaskTable tasks={tasks.data} projectNames={projectNames} onOpen={setSelected} />
+          : <Kanban tasks={tasks.data} projectNames={projectNames} onOpen={setSelected} />}
 
-      {selected && <TaskDetail projectId={projectId} taskId={selected} onClose={() => setSelected(null)} onChanged={invalidate} />}
+      {selected && <TaskDetail key={selected.id} projectId={selected.projectId} taskId={selected.id} onClose={() => setSelected(null)} onChanged={invalidate} />}
     </div>
   );
 }
 
-function TaskTable({ tasks, onOpen }: { tasks: Task[]; onOpen: (id: string) => void }): JSX.Element {
+function TaskTable({ tasks, onOpen, projectNames }: { tasks: Task[]; onOpen: (task: Task) => void; projectNames?: Record<string, string> }): JSX.Element {
   return (
     <Card>
       <table className="w-full text-sm">
         <thead className="border-b border-card-border text-left text-xs text-foreground/60">
-          <tr><th className="px-3 py-2">#</th><th className="px-3 py-2">Title</th><th className="px-3 py-2">Priority</th><th className="px-3 py-2">Status</th><th className="px-3 py-2">Runner</th><th className="px-3 py-2">Progress</th><th className="px-3 py-2">Updated</th></tr>
+          <tr><th scope="col" className="px-3 py-2">#</th>{projectNames ? <th scope="col" className="px-3 py-2">Project</th> : null}<th scope="col" className="px-3 py-2">Title</th><th scope="col" className="px-3 py-2">Priority</th><th scope="col" className="px-3 py-2">Status</th><th scope="col" className="px-3 py-2">Runner</th><th scope="col" className="px-3 py-2">Progress</th><th scope="col" className="px-3 py-2">Updated</th></tr>
         </thead>
         <tbody>
           {tasks.map(t => (
-            <tr key={t.id} onClick={() => onOpen(t.id)} className="cursor-pointer border-b border-card-border/60 hover:bg-control-hover/50">
+            <tr key={t.id} onClick={() => onOpen(t)} className="cursor-pointer border-b border-card-border/60 hover:bg-control-hover/50">
               <td className="px-3 py-2 font-mono text-xs text-foreground/60">{t.seq}</td>
+              {projectNames ? <td className="px-3 py-2 text-xs text-foreground/60">{projectNames[t.projectId] || t.projectId}</td> : null}
               <td className="px-3 py-2 font-medium">{t.title}{t.blocker ? <span className="ml-2 text-xs text-danger-fg">⚠ {t.blocker}</span> : null}</td>
               <td className="px-3 py-2"><PriorityBadge priority={t.priority} /></td>
               <td className="px-3 py-2"><StatusBadge status={t.status} /></td>
@@ -80,20 +83,21 @@ function TaskTable({ tasks, onOpen }: { tasks: Task[]; onOpen: (id: string) => v
   );
 }
 
-function Kanban({ tasks, onOpen }: { tasks: Task[]; onOpen: (id: string) => void }): JSX.Element {
+function Kanban({ tasks, onOpen, projectNames }: { tasks: Task[]; onOpen: (task: Task) => void; projectNames?: Record<string, string> }): JSX.Element {
   return (
-    <div className="flex gap-3 overflow-x-auto pb-2">
+    <div aria-label="Task Kanban board" className="flex gap-3 overflow-x-auto pb-2">
       {KANBAN_COLUMNS.map(col => {
         const items = tasks.filter(t => t.status === col);
         return (
-          <div key={col} className="w-60 shrink-0">
+          <div key={col} className="w-52 shrink-0 sm:w-60">
             <div className="mb-2 flex items-center justify-between"><StatusBadge status={col} /><span className="text-xs text-foreground/60">{items.length}</span></div>
             <div className="space-y-2">
               {items.map(t => (
-                <Card key={t.id} className="cursor-pointer hover:border-foreground/30" onClick={() => onOpen(t.id)}>
+                <Card key={t.id} className="cursor-pointer hover:border-foreground/30" onClick={() => onOpen(t)}>
                   <CardContent className="p-2.5">
                     <div className="mb-1 flex items-center justify-between"><span className="font-mono text-[10px] text-foreground/60">#{t.seq}</span><PriorityBadge priority={t.priority} /></div>
                     <div className="text-sm font-medium leading-snug">{t.title}</div>
+                    {projectNames ? <div className="mt-1 text-xs text-foreground/60">{projectNames[t.projectId] || t.projectId}</div> : null}
                     {t.blocker ? <div className="mt-1 text-xs text-danger-fg">⚠ {t.blocker}</div> : null}
                   </CardContent>
                 </Card>
@@ -148,7 +152,7 @@ function ModelEffortPicker({ runner, model, effort, onModel, onEffort }: { runne
   );
 }
 
-function CreateTask({ projectId, onDone }: { projectId: string; onDone: () => void }): JSX.Element {
+function CreateTask({ projectId, projects, onDone }: { projectId: string; projects: Project[]; onDone: () => void }): JSX.Element {
   const [title, setTitle] = useState("");
   const [priority, setPriority] = useState("P2");
   const [spec, setSpec] = useState("");
@@ -156,13 +160,15 @@ function CreateTask({ projectId, onDone }: { projectId: string; onDone: () => vo
   const [runner, setRunner] = useState("auto");
   const [model, setModel] = useState("");
   const [effort, setEffort] = useState("");
+  const [targetProject, setTargetProject] = useState(projectId);
   const create = useMutation({
-    mutationFn: () => taskApi.createTask(projectId, { title, priority: priority as never, spec, systemPrompt, assignedRunner: runner as never, model, reasoningEffort: effort }),
+    mutationFn: () => taskApi.createTask(targetProject, { title, priority: priority as never, spec, systemPrompt, assignedRunner: runner as never, model, reasoningEffort: effort }),
     onSuccess: onDone,
   });
   return (
     <Card className="mb-3">
       <CardContent className="space-y-2">
+        {!projectId ? <label className="flex items-center gap-2 text-xs text-foreground/60">Project<select aria-label="New task project" value={targetProject} onChange={e => setTargetProject(e.target.value)} className={selectCls}><option value="">Choose project…</option>{projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label> : null}
         <input autoFocus value={title} onChange={e => setTitle(e.target.value)} placeholder="Task title" className="h-9 w-full rounded-md border border-card-border bg-control px-2 text-sm" />
         <textarea value={spec} onChange={e => setSpec(e.target.value)} placeholder="Specification (Markdown)…" rows={3} className="w-full rounded-md border border-card-border bg-control px-2 py-1.5 text-sm" />
         <textarea value={systemPrompt} onChange={e => setSystemPrompt(e.target.value)} placeholder="System prompt (optional) — sent to the session before the spec" rows={2} className="w-full rounded-md border border-card-border bg-control px-2 py-1.5 text-sm" />
@@ -174,7 +180,7 @@ function CreateTask({ projectId, onDone }: { projectId: string; onDone: () => vo
           <ModelEffortPicker runner={runner} model={model} effort={effort} onModel={setModel} onEffort={setEffort} />
         </div>
         <div className="flex items-center gap-2">
-          <Button size="sm" disabled={!title.trim() || create.isPending} onClick={() => create.mutate()}>Create</Button>
+          <Button size="sm" disabled={!targetProject || !title.trim() || create.isPending} onClick={() => create.mutate()}>Create</Button>
           <Button size="sm" variant="ghost" onClick={onDone}>Cancel</Button>
           {create.isError && <span className="text-xs text-danger-fg">{(create.error as Error).message}</span>}
         </div>

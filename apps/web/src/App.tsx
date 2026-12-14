@@ -556,7 +556,7 @@ function loadTerminalCommandHistory(): Record<string, string[]> {
   }
 }
 
-function loadStoredAuthSession(): StoredAuthSession | null {
+export function loadStoredAuthSession(): StoredAuthSession | null {
   if (typeof window === "undefined") return null;
   try {
     const raw = getLocalStorageWithLegacy(authSessionStorageKey, legacyAuthSessionStorageKey);

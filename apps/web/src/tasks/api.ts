@@ -1,3 +1,4 @@
+import { projectItems, allTaskPages } from "./project-scope";
 import { request } from "@/lib/api";
 import type {
   Project, Task, TaskInput, TaskStatus, TaskStatusEvent, BacklogItem, TechnicalLog,
@@ -11,10 +12,11 @@ export const taskApi = {
   listProjects: () => request<{ projects: Project[] }>("/api/projects").then(d => d.projects),
   modelCatalogs: () => request<RunnerModelCatalogs>("/api/models"),
 
-  listTasks: (projectId: string, params: Record<string, string> = {}) => {
-    const qs = new URLSearchParams(params).toString();
-    return request<{ tasks: Task[] }>(`/api/projects/${projectId}/tasks${qs ? `?${qs}` : ""}`).then(d => d.tasks);
-  },
+  listTasks: (projectId: string, params: Record<string, string> = {}, signal?: AbortSignal): Promise<Task[]> =>
+    projectItems(projectId, taskApi.listProjects, id => allTaskPages((offset, limit) => {
+      const qs = new URLSearchParams({ ...params, limit: String(limit), offset: String(offset) });
+      return request<{ tasks: Task[] }>(`/api/projects/${encodeURIComponent(id)}/tasks?${qs}`, { signal }).then(d => d.tasks);
+    })),
   getTask: (projectId: string, taskId: string) => request<{ task: Task }>(`/api/projects/${projectId}/tasks/${taskId}`).then(d => d.task),
   createTask: (projectId: string, input: Partial<TaskInput> & { title: string }) =>
     request<{ task: Task }>(`/api/projects/${projectId}/tasks`, { method: "POST", body: JSON.stringify(input) }).then(d => d.task),
@@ -29,15 +31,15 @@ export const taskApi = {
   archiveTask: (projectId: string, taskId: string, expectedRevision: number) =>
     request(`/api/projects/${projectId}/tasks/${taskId}/archive`, { method: "POST", body: JSON.stringify({ expectedRevision }) }),
 
-  listBacklog: (projectId: string) => request<{ items: BacklogItem[] }>(`/api/projects/${projectId}/backlog`).then(d => d.items),
+  listBacklog: (projectId: string): Promise<BacklogItem[]> => projectItems(projectId, taskApi.listProjects, id => request<{ items: BacklogItem[] }>(`/api/projects/${id}/backlog`).then(d => d.items)),
   addBacklog: (projectId: string, body: { title: string; note?: string; priority?: string }) =>
     request<{ item: BacklogItem }>(`/api/projects/${projectId}/backlog`, { method: "POST", body: JSON.stringify(body) }).then(d => d.item),
   convertBacklog: (projectId: string, itemId: string) => request(`/api/projects/${projectId}/backlog/${itemId}/convert`, { method: "POST", body: "{}" }),
 
-  listTechLogs: (projectId: string, q = "") => request<{ logs: TechnicalLog[] }>(`/api/projects/${projectId}/technical-logs${q ? `?q=${encodeURIComponent(q)}` : ""}`).then(d => d.logs),
+  listTechLogs: (projectId: string, q = ""): Promise<TechnicalLog[]> => projectItems(projectId, taskApi.listProjects, id => request<{ logs: TechnicalLog[] }>(`/api/projects/${id}/technical-logs${q ? `?q=${encodeURIComponent(q)}` : ""}`).then(d => d.logs)),
   listDecisions: (projectId: string) => request<{ decisions: ArchitectureDecision[] }>(`/api/projects/${projectId}/decisions`).then(d => d.decisions),
-  listDeployments: (projectId: string) => request<{ deployments: Deployment[] }>(`/api/projects/${projectId}/deployments`).then(d => d.deployments),
-  listApprovals: (projectId: string, status = "open") => request<{ approvals: Approval[] }>(`/api/projects/${projectId}/approvals?status=${status}`).then(d => d.approvals),
+  listDeployments: (projectId: string): Promise<Deployment[]> => projectItems(projectId, taskApi.listProjects, id => request<{ deployments: Deployment[] }>(`/api/projects/${id}/deployments`).then(d => d.deployments)),
+  listApprovals: (projectId: string, status = "open"): Promise<Approval[]> => projectItems(projectId, taskApi.listProjects, id => request<{ approvals: Approval[] }>(`/api/projects/${id}/approvals?status=${status}`).then(d => d.approvals)),
   decideApproval: (projectId: string, approvalId: string, decision: string, note = "") =>
     request(`/api/projects/${projectId}/approvals/${approvalId}/decide`, { method: "POST", body: JSON.stringify({ decision, note }) }),
 

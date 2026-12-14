@@ -362,9 +362,13 @@ export function sendTerminalInput(sessionId: string, input: string): Promise<{ a
   });
 }
 
-export function connectEvents(onEvent: (evt: SseEvent) => void): EventSource {
+export function createAuthenticatedEventSource(): EventSource {
   const query = authToken ? `?token=${encodeURIComponent(authToken)}` : "";
-  const es = new EventSource(`/api/events${query}`);
+  return new EventSource(`/api/events${query}`);
+}
+
+export function connectEvents(onEvent: (evt: SseEvent) => void): EventSource {
+  const es = createAuthenticatedEventSource();
   const names = [
     "project.updated",
     "memory.updated",

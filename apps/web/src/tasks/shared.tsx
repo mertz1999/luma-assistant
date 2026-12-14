@@ -1,3 +1,4 @@
+import { createAuthenticatedEventSource } from "@/lib/api";
 import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Badge } from "@/components/ui/badge";
@@ -10,7 +11,7 @@ const TASK_EVENTS = new Set(["task.updated", "knowledge.updated", "notification.
 export function useTaskSystemLiveUpdates(): void {
   const client = useQueryClient();
   useEffect(() => {
-    const source = new EventSource("/api/events");
+    const source = createAuthenticatedEventSource();
     const refresh = () => client.invalidateQueries({ queryKey: ["tasks"] });
     for (const kind of TASK_EVENTS) source.addEventListener(kind, refresh);
     return () => source.close();
@@ -51,7 +52,7 @@ export const TASK_STATUSES: TaskStatus[] = [
   "BACKLOG", "READY", "QUEUED", "IN_PROGRESS", "TESTING", "AI_REVIEW", "NEEDS_HUMAN_REVIEW",
   "CHANGES_REQUESTED", "BLOCKED", "COMPLETED", "DEPLOYING", "DEPLOYED", "FAILED", "PAUSED", "CANCELLED", "ROLLED_BACK",
 ];
-export const KANBAN_COLUMNS: TaskStatus[] = ["BACKLOG", "READY", "QUEUED", "IN_PROGRESS", "NEEDS_HUMAN_REVIEW", "COMPLETED", "DEPLOYED", "FAILED"];
+export const KANBAN_COLUMNS: TaskStatus[] = TASK_STATUSES;
 export const PRIORITIES = ["P0", "P1", "P2", "P3", "P4"] as const;
 
 export function Empty({ children }: { children: React.ReactNode }): JSX.Element {
@@ -60,7 +61,7 @@ export function Empty({ children }: { children: React.ReactNode }): JSX.Element 
 
 export function SectionTitle({ title, actions }: { title: string; actions?: React.ReactNode }): JSX.Element {
   return (
-    <div className="mb-3 flex items-center justify-between">
+    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
       <h1 className="text-base font-semibold text-foreground">{title}</h1>
       {actions}
     </div>
