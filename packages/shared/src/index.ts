@@ -444,6 +444,8 @@ export type SessionListItem = {
   historyOnly: boolean;
   scheduled?: boolean;
   fromTask?: boolean;
+  taskId?: string;
+  taskExecutionAt?: number;
 };
 
 export type ChatMessage = {
@@ -478,6 +480,7 @@ export type ChatMessage = {
 };
 
 export type SessionListResponse = {
+  projectCursors?: Record<string, string | null>;
   items: SessionListItem[];
   nextCursor: string | null;
   approvals: ApprovalQueueItem[];

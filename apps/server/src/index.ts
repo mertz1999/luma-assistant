@@ -1,3 +1,4 @@
+import { latestTaskSessions, sessionPage, projectSessionPages } from "./session-list.js";
 import fs from "node:fs";
 import { RunCapacity } from "./run-capacity.js";
 import { readEventTail, boundedEvents, writeBoundedStream } from "./memory-bounds.js";
@@ -5734,20 +5735,27 @@ function markScheduledSessionListItems(items: SessionListItem[]): SessionListIte
 // Mark sessions that were created by the autonomous task orchestrator (runs carrying a taskId),
 // so the UI can badge them. Uses in-memory runs only.
 function markTaskSessionListItems(items: SessionListItem[]): SessionListItem[] {
-  const taskRunIds = new Set<string>();
-  const taskSessionIds = new Set<string>();
-  for (const run of runManager.getRuns(false)) {
-    const taskId = (run.config as { taskId?: string | null } | undefined)?.taskId;
-    if (!taskId) continue;
-    taskRunIds.add(run.id);
-    for (const alias of [run.id, run.sessionId, run.config?.memorySessionId]) {
+  const byRun = new Map<string, { taskId: string; taskExecutionAt: number }>();
+  const bySession = new Map<string, { taskId: string; taskExecutionAt: number }>();
+  const attach = (runId: string | null, sessionId: string | null, taskId: string, at: number) => {
+    const meta = { taskId, taskExecutionAt: at };
+    if (runId) byRun.set(runId, meta);
+    for (const alias of [runId, sessionId]) {
       if (!alias) continue;
-      const stable = projectStore.session(alias)?.id;
-      if (stable) taskSessionIds.add(stable);
+      const id = projectStore.session(alias)?.id || alias;
+      if ((bySession.get(id)?.taskExecutionAt ?? -Infinity) <= at) bySession.set(id, meta);
     }
+  };
+  // Scalar execution metadata keeps retries identifiable after run archival/restart.
+  const executions = projectStore.db.prepare("SELECT run_id, session_id, task_id, created_at FROM task_executions WHERE run_id IS NOT NULL").all() as { run_id: string; session_id: string | null; task_id: string; created_at: number }[];
+  for (const row of executions) attach(row.run_id, row.session_id, row.task_id, row.created_at);
+  for (const run of runManager.getRuns(false)) {
+    if (run.config?.taskId) attach(run.id, run.config.memorySessionId || run.sessionId, run.config.taskId, run.createdAt);
   }
-  if (!taskSessionIds.size && !taskRunIds.size) return items;
-  return items.map(item => (taskSessionIds.has(item.id) || (item.latestRunId ? taskRunIds.has(item.latestRunId) : false)) ? { ...item, fromTask: true } : item);
+  return items.map(item => {
+    const meta = bySession.get(item.id) || (item.latestRunId ? byRun.get(item.latestRunId) : undefined);
+    return meta ? { ...item, ...meta, fromTask: true } : item;
+  });
 }
 
 function readSessionListItems(includeHistory: boolean): SessionListItem[] {
@@ -5978,8 +5986,9 @@ class MessageStore {
   }
 
   listLocalSessions(): SessionListItem[] {
+    const titles = this.messageDb.getSessionTitles();
     return [...this.sessions.values()]
-      .map((session) => ({ ...session.item }))
+      .map((session) => ({ ...session.item, title: titles.get(session.item.id) || session.item.title }))
       .sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
@@ -6311,6 +6320,8 @@ class MessageStore {
     if (!previousSessionId || previousSessionId === nextSessionId) return;
     const current = this.sessions.get(previousSessionId);
     if (!current) return;
+    const customTitle = this.messageDb.getMeta(`session_title:${previousSessionId}`);
+    if (customTitle && !this.messageDb.getMeta(`session_title:${nextSessionId}`)) this.messageDb.setMeta(`session_title:${nextSessionId}`, customTitle);
     this.ensureMessagesLoaded(current);
 
     const existingNext = this.sessions.get(nextSessionId);
@@ -6367,6 +6378,7 @@ class MessageStore {
   removeSession(sessionId: string): void {
     if (!this.sessions.has(sessionId)) return;
     this.sessions.delete(sessionId);
+    this.messageDb.setMeta(`session_title:${sessionId}`, "");
     this.hotSessionOrder = this.hotSessionOrder.filter((id) => id !== sessionId);
     this.enqueueWrite(async () => {
       this.messageDb.deleteSession(sessionId);
@@ -6710,7 +6722,19 @@ class MessageStore {
     this.emitSessionUpsert(nextItem);
   }
 
+  setTitle(sessionId: string, title: string): SessionListItem {
+    const state = this.sessions.get(sessionId);
+    if (!state) throw new Error("Session not found");
+    this.messageDb.setMeta(`session_title:${sessionId}`, title);
+    const item = { ...state.item, title };
+    this.scheduleSnapshot();
+    this.emitSessionUpsert(item);
+    return item;
+  }
+
   private emitSessionUpsert(item: SessionListItem, previousSessionId?: string): void {
+    const title = this.messageDb.getMeta(`session_title:${item.id}`);
+    if (title) item = { ...item, title };
     this.emitEvent({
       kind: "session.upsert",
       at: Date.now(),
@@ -7479,7 +7503,11 @@ knowledgeStore.onChange = change => {
 syncStore.onChange = change => broadcastSse({ kind: "sync.updated", at: Date.now(), payload: { detail: change.detail } });
 function broadcastSse(event: SseEvent): void {
   if (event.kind === "session.upsert" && event.payload?.session) {
-    const session = event.payload.session as unknown as SessionListItem;
+    let session = event.payload.session as unknown as SessionListItem;
+    const run = session.latestRunId ? runManager.getRun(session.latestRunId) : null;
+    const execution = session.latestRunId && !run?.config?.taskId ? orchestratorStore.getExecutionByRunId(session.latestRunId) : null;
+    const taskId = run?.config?.taskId || execution?.taskId;
+    if (taskId) session = { ...session, fromTask: true, taskId, taskExecutionAt: execution?.createdAt ?? run?.createdAt };
     event = { ...event, payload: { ...event.payload, session: { ...session, projectId: projectStore.projectForSession(session.id) } } };
   }
   const data = `event: ${event.kind}\ndata: ${JSON.stringify(event)}\n\n`;
@@ -8290,15 +8318,21 @@ app.get("/api/runs", (req, res) => {
 });
 
 app.get("/api/sessions/list", (req, res) => {
-  const limit = clampListLimit(req.query.limit, SESSION_LIST_PAGE_DEFAULT, SESSION_LIST_PAGE_MAX);
+  const limit = clampListLimit(req.query.limit, req.query.grouped === "1" ? 10 : SESSION_LIST_PAGE_DEFAULT, SESSION_LIST_PAGE_MAX);
   const cursor = typeof req.query.cursor === "string" ? req.query.cursor : null;
   const includeHistory = req.query.includeHistory === "1" || req.query.includeHistory === "true";
   const startedAt = Date.now();
   const requestedProject = typeof req.query.projectId === "string" ? req.query.projectId : undefined;
-  const sessionItems = readSessionListItems(includeHistory);
+  const grouped = req.query.grouped === "1";
+  const compact = grouped || req.query.latestTaskSessions === "1";
+  let sessionItems = readSessionListItems(includeHistory);
+  if (compact) sessionItems = latestTaskSessions(sessionItems).filter(item => includeHistory || !item.scheduled);
   const filtered = requestedProject === undefined ? sessionItems : sessionItems.filter(item => requestedProject === "inbox" ? !item.projectId : item.projectId === requestedProject);
-  const payload = sliceRunListItems(filtered, limit, cursor);
+  let payload: { items: SessionListItem[]; nextCursor: string | null; projectCursors?: Record<string, string | null> };
+  try { payload = grouped ? projectSessionPages(filtered, limit) : compact ? sessionPage(filtered, limit, cursor) : sliceRunListItems(filtered, limit, cursor); }
+  catch { res.status(400).json(apiErr("Invalid session cursor.")); return; }
   const response: SessionListResponse = {
+    projectCursors: payload.projectCursors,
     items: payload.items,
     nextCursor: payload.nextCursor,
     approvals: runManager.getApprovals(),
@@ -8912,6 +8946,14 @@ app.get("/api/sessions/:sessionId/messages", (req, res) => {
     console.log(`[luma-assistant/message-perf] sessions.messages durationMs=${Date.now() - startedAt} payloadBytes=${Buffer.byteLength(JSON.stringify(response))}`);
   }
   res.json(apiOk(response));
+});
+
+app.patch("/api/sessions/:sessionId", (req, res) => {
+  const title = typeof req.body?.title === "string" ? req.body.title.trim() : "";
+  if (!title || title.length > 200) { res.status(400).json(apiErr("Session name must contain 1–200 characters.")); return; }
+  if (!messageStore.getLocalSession(req.params.sessionId)) { res.status(404).json(apiErr("Session not found")); return; }
+  const session = messageStore.setTitle(req.params.sessionId, title);
+  res.json(apiOk({ session }));
 });
 
 app.post("/api/sessions/:sessionId/archive", (req, res) => {

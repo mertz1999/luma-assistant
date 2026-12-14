@@ -9,6 +9,9 @@ require('dotenv').config({ path: path.join(root, '.env'), quiet: true });
 const dataDir = process.env.LUMA_DATA_DIR || path.join(root, 'data');
 const leasePath = path.join(dataDir, 'deployment-drain.json');
 const owner = randomUUID();
+const releaseIndex = process.argv.indexOf('--release');
+const release = releaseIndex >= 0 ? process.argv[releaseIndex + 1] : undefined;
+if (releaseIndex >= 0 && (!release || !fs.existsSync(release))) throw new Error('Release archive is missing.');
 const origin = `http://127.0.0.1:${process.env.API_PORT || 9001}`;
 let token, leased = false, heartbeat;
 const headers = () => ({ 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) });
@@ -61,8 +64,15 @@ async function main() {
     return;
   }
   heartbeat = setInterval(renew, 30_000);
-  command('make', ['ensure-mcps']);
-  command('npm', ['run', 'build']);
+  // Apply a trusted, locally built release only after admission is paused and
+  // every chat is idle. Keep the old web assets until the new backend is healthy.
+  if (release) command('tar', ['xzf', path.resolve(release), '--exclude=apps/web/dist', '-C', root]);
+  if (!process.argv.includes('--prebuilt')) {
+    command('make', ['ensure-mcps']);
+    command('npm', ['run', 'build']);
+  } else if (!fs.existsSync(path.join(root, 'apps/web/dist/index.html'))) {
+    throw new Error('Prebuilt web release is missing.');
+  }
   require('./verify-memory-guard.cjs').verifyMemoryGuard(root);
   command('npm', ['run', 'migrate']);
   if (live) {
@@ -78,6 +88,7 @@ async function main() {
     await new Promise(resolve => setTimeout(resolve, 500));
   }
   if (!healthy) throw new Error('Post-deploy health contract failed; check server logs.');
+  if (release) command('tar', ['xzf', path.resolve(release), '-C', root, 'apps/web/dist']);
   command(process.execPath, [path.join(root, 'node_modules/pm2/bin/pm2'), 'save']);
   console.log('Deployment healthy. Memory guard verified; queued work can resume.');
 }

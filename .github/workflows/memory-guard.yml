@@ -12,5 +12,6 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm run build -w @luma/shared
       - run: npm run test:memory
+      - run: node --import tsx --test apps/server/tests/session-list.test.ts
       - run: npm run build -w @luma/server
       - run: npm run verify:memory-guard

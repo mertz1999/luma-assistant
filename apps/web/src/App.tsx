@@ -81,6 +81,7 @@ import {
   connectEvents,
   createAgentSchedule,
   deleteSession,
+  renameSession,
   deleteAgentSchedule,
   fetchAttachmentBlob,
   sendMessage,
@@ -186,6 +187,8 @@ type SessionCard = {
   historyOnly: boolean;
   scheduled: boolean;
   fromTask?: boolean;
+  taskId?: string;
+  taskExecutionAt?: number;
 };
 
 type PlanSessionState = "idle" | "armed" | "active";
@@ -238,7 +241,7 @@ function compactSelectWidth(label: string): string {
   return `${Math.max(label.length + 2, 6)}ch`;
 }
 const draftSessionKey = "__draft__";
-const runListPageSize = 60;
+const runListPageSize = 10;
 const sidebarListPageSize = 15;
 const messagePageSize = 30;
 const queueStorageKey = "luma_assistant_queue_v1";
@@ -717,6 +720,8 @@ function buildSessionCards(items: SessionListItem[]): SessionCard[] {
     historyOnly: item.historyOnly,
     scheduled: Boolean(item.scheduled),
     fromTask: Boolean(item.fromTask),
+    taskId: item.taskId,
+    taskExecutionAt: item.taskExecutionAt,
   }));
 }
 
@@ -1387,6 +1392,8 @@ function readSessionListItem(input: unknown): SessionListItem | null {
         historyOnly: input.historyOnly,
         scheduled: typeof input.scheduled === "boolean" ? input.scheduled : undefined,
         fromTask: typeof input.fromTask === "boolean" ? input.fromTask : undefined,
+        taskId: typeof input.taskId === "string" ? input.taskId : undefined,
+        taskExecutionAt: typeof input.taskExecutionAt === "number" ? input.taskExecutionAt : undefined,
         projectId: typeof input.projectId === "string" ? input.projectId : null,
       }
     : null;
@@ -2080,8 +2087,11 @@ export function App(): JSX.Element {
   const [workspaces, setWorkspaces] = useState<WorkspaceOption[]>([]);
   const [activeWorkspace, setWorkspace] = useState("");
   const [runItems, setRunItems] = useState<SessionListItem[]>([]);
-  const [runListNextCursor, setRunListNextCursor] = useState<string | null>(null);
-  const [loadingMoreRunItems, setLoadingMoreRunItems] = useState(false);
+  const [projectSessionCursors, setProjectSessionCursors] = useState<Record<string, string | null>>({});
+  const [loadingMoreProjects, setLoadingMoreProjects] = useState<Record<string, boolean>>({});
+  const [projectSessionLimits, setProjectSessionLimits] = useState<Record<string, number>>({});
+  const loadedProjectPages = useRef(new Set<string>());
+  const loadingProjectsRef = useRef(new Set<string>());
   const [messagesByRunId, setMessagesByRunId] = useState<Record<string, TimelineEntry[]>>({});
   const [messageNextCursorByRunId, setMessageNextCursorByRunId] = useState<Record<string, string | null>>({});
   const [loadingMessagesByRunId, setLoadingMessagesByRunId] = useState<Record<string, boolean>>({});
@@ -2164,7 +2174,7 @@ export function App(): JSX.Element {
   const [processingQueueItemId, setProcessingQueueItemId] = useState<string | null>(null);
   const processingQueueRef = useRef<string | null>(null);
   const sessionAliasesRef = useRef(new Map<string, string>());
-  const [sessionAction, setSessionAction] = useState<"archive" | "delete" | null>(null);
+  const [sessionAction, setSessionAction] = useState<"archive" | "delete" | "rename" | null>(null);
   const [terminalsBySession, setTerminalsBySession] = useState<Record<string, TerminalSessionSnapshot>>({});
   const [terminalInput, setTerminalInput] = useState("");
   const [terminalAction, setTerminalAction] = useState<"starting" | "stopping" | "sending" | null>(null);
@@ -2810,8 +2820,15 @@ export function App(): JSX.Element {
     const visibleSessions = showAllHistory
       ? allSessions
       : allSessions.filter((session) => !session.scheduled);
-    if (statusFilter === "all") return visibleSessions;
-    return visibleSessions.filter((session) => session.status === statusFilter);
+    const latestTasks = new Map<string, SessionCard>();
+    for (const session of visibleSessions) {
+      if (!session.taskId) continue;
+      const key = JSON.stringify([session.projectId, session.taskId]);
+      const previous = latestTasks.get(key);
+      if (!previous || (session.taskExecutionAt ?? session.updatedAt) > (previous.taskExecutionAt ?? previous.updatedAt)) latestTasks.set(key, session);
+    }
+    const compact = visibleSessions.filter(session => !session.taskId || latestTasks.get(JSON.stringify([session.projectId, session.taskId])) === session);
+    return statusFilter === "all" ? compact : compact.filter(session => session.status === statusFilter);
   }, [allSessions, showAllHistory, statusFilter]);
 
   const selectedSession = useMemo(
@@ -3090,11 +3107,13 @@ export function App(): JSX.Element {
     setLoadingRunList(true);
     try {
       const includeHistory = showAllHistoryRef.current;
-      const listPayload = await getSessionList(runListPageSize, null, includeHistory);
+      const listPayload = await getSessionList(runListPageSize, null, includeHistory, { grouped: true });
       if (includeHistory !== showAllHistoryRef.current) return;
       const normalizedItems = normalizeSessionItems(listPayload.items);
       setRunItems(normalizedItems);
-      setRunListNextCursor(listPayload.nextCursor);
+      loadedProjectPages.current.clear();
+      setProjectSessionLimits({});
+      setProjectSessionCursors(listPayload.projectCursors || {});
       const sessions = buildSessionCards(normalizedItems);
       if (isDraftSessionRef.current) return;
       if (selectedSessionIdRef.current) {
@@ -3205,11 +3224,11 @@ export function App(): JSX.Element {
 
   async function refreshRunList(preferredSessionId?: string | null): Promise<void> {
     const includeHistory = showAllHistoryRef.current;
-    const payload = await getSessionList(runListPageSize, null, includeHistory);
+    const payload = await getSessionList(runListPageSize, null, includeHistory, { grouped: true });
     if (includeHistory !== showAllHistoryRef.current) return;
     const normalizedItems = normalizeSessionItems(payload.items);
-    setRunItems(normalizedItems);
-    setRunListNextCursor(payload.nextCursor);
+    setRunItems(prev => normalizeSessionItems([...prev.filter(item => loadedProjectPages.current.has(item.projectId || "inbox") || item.id === selectedSessionIdRef.current), ...normalizedItems]));
+    setProjectSessionCursors(prev => ({ ...payload.projectCursors, ...Object.fromEntries(Object.entries(prev).filter(([key]) => loadedProjectPages.current.has(key))) }));
 
     if (isDraftSessionRef.current) return;
 
@@ -3262,21 +3281,26 @@ export function App(): JSX.Element {
     setSelectedRunId(null);
   }
 
-  async function loadMoreRunItemsPage(): Promise<void> {
-    if (!runListNextCursor || loadingMoreRunItems) return;
-    setLoadingMoreRunItems(true);
+  async function loadMoreProjectSessions(projectId: string): Promise<void> {
+    const cursor = projectSessionCursors[projectId];
+    if (loadingProjectsRef.current.has(projectId)) return;
+    setProjectSessionLimits(prev => ({ ...prev, [projectId]: (prev[projectId] || 10) + 10 }));
+    loadedProjectPages.current.add(projectId);
+    if (!cursor) return;
+    loadingProjectsRef.current.add(projectId);
+    setLoadingMoreProjects(prev => ({ ...prev, [projectId]: true }));
     try {
       const includeHistory = showAllHistoryRef.current;
-      const payload = await getSessionList(runListPageSize, runListNextCursor, includeHistory);
+      const payload = await getSessionList(runListPageSize, cursor, includeHistory, { projectId, latestTaskSessions: true });
       if (includeHistory !== showAllHistoryRef.current) return;
-      setRunItems((prev) => {
-        const next = new Map(prev.map((item) => [item.id, item]));
-        for (const item of payload.items) next.set(item.id, item);
-        return normalizeSessionItems([...next.values()]);
-      });
-      setRunListNextCursor(payload.nextCursor);
+      loadedProjectPages.current.add(projectId);
+      setRunItems(prev => normalizeSessionItems([...prev, ...payload.items]));
+      setProjectSessionCursors(prev => ({ ...prev, [projectId]: payload.nextCursor }));
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : "Could not load more sessions");
     } finally {
-      setLoadingMoreRunItems(false);
+      loadingProjectsRef.current.delete(projectId);
+      setLoadingMoreProjects(prev => ({ ...prev, [projectId]: false }));
     }
   }
 
@@ -4630,27 +4654,34 @@ export function App(): JSX.Element {
     }
   }
 
-  async function onDeleteSession(): Promise<void> {
-    if (!selectedSessionId || sessionAction || !selectedSession || selectedSession.historyOnly) return;
-    const ok = window.confirm("Delete this session and all its messages? This cannot be undone.");
-    if (!ok) return;
+  async function onRenameSidebarSession(sessionId: string): Promise<void> {
+    const session = allSessions.find(item => item.id === sessionId);
+    if (!session || session.historyOnly || sessionAction) return;
+    const title = window.prompt("Rename session", session.summary)?.trim();
+    if (!title || title === session.summary) return;
+    if (title.length > 200) { window.alert("Use a name with 200 characters or fewer."); return; }
+    setSessionAction("rename");
+    try {
+      const payload = await renameSession(sessionId, title);
+      setRunItems(prev => prev.map(item => item.id === sessionId ? { ...item, title: payload.session.title } : item));
+    } catch (error) { window.alert(error instanceof Error ? error.message : "Failed to rename session"); }
+    finally { setSessionAction(null); }
+  }
 
+  async function onDeleteSession(sessionId = selectedSessionId): Promise<void> {
+    const session = allSessions.find(item => item.id === sessionId);
+    if (!sessionId || sessionAction || !session || session.historyOnly || session.status === "running" || session.status === "queued") return;
+    if (!window.confirm(`Delete "${session.summary}" and all its messages? This cannot be undone.`)) return;
     setSessionAction("delete");
     try {
-      await deleteSession(selectedSessionId);
-      setTerminalsBySession((prev) => {
-        if (!(selectedSessionId in prev)) return prev;
-        const next = { ...prev };
-        delete next[selectedSessionId];
-        return next;
-      });
+      await deleteSession(sessionId);
+      setRunItems(prev => prev.filter(item => item.id !== sessionId));
+      setTerminalsBySession(prev => { const next = { ...prev }; delete next[sessionId]; return next; });
+      if (selectedSessionId === sessionId) { setSelectedSessionId(null); setSelectedRunId(null); setSelectedRunRecord(null); }
       await refreshRunList();
       setMobileContextOpen(false);
-    } catch (error) {
-      window.alert(error instanceof Error ? error.message : "Failed to delete session");
-    } finally {
-      setSessionAction(null);
-    }
+    } catch (error) { window.alert(error instanceof Error ? error.message : "Failed to delete session"); }
+    finally { setSessionAction(null); }
   }
 
   function onTimelineScroll(): void {
@@ -4879,11 +4910,14 @@ export function App(): JSX.Element {
             setStatusFilter={setStatusFilter}
             showAllHistory={showAllHistory}
             loadingRunList={loadingRunList}
-            hasMoreRuns={Boolean(runListNextCursor)}
-            loadingMoreRuns={loadingMoreRunItems}
+            projectSessionCursors={projectSessionCursors}
+            projectSessionLimits={projectSessionLimits}
+            loadingMoreProjects={loadingMoreProjects}
             onToggleShowAllHistory={setShowAllHistory}
             onSelectSession={onSelectSession}
-            onLoadMoreRuns={loadMoreRunItemsPage}
+            onLoadMoreProjectSessions={loadMoreProjectSessions}
+            onRenameSession={onRenameSidebarSession}
+            onDeleteSidebarSession={onDeleteSession}
             onNewSession={onNewSession}
             mode={sidebarMode}
             setMode={setSidebarMode}
@@ -5264,11 +5298,14 @@ export function App(): JSX.Element {
                 setStatusFilter={setStatusFilter}
                 showAllHistory={showAllHistory}
                 loadingRunList={loadingRunList}
-                hasMoreRuns={Boolean(runListNextCursor)}
-                loadingMoreRuns={loadingMoreRunItems}
+                projectSessionCursors={projectSessionCursors}
+            projectSessionLimits={projectSessionLimits}
+                loadingMoreProjects={loadingMoreProjects}
                 onToggleShowAllHistory={setShowAllHistory}
                 onSelectSession={onSelectSession}
-                onLoadMoreRuns={loadMoreRunItemsPage}
+                onLoadMoreProjectSessions={loadMoreProjectSessions}
+            onRenameSession={onRenameSidebarSession}
+            onDeleteSidebarSession={onDeleteSession}
                 onNewSession={onNewSession}
                 mode={sidebarMode}
                 setMode={setSidebarMode}
@@ -5361,7 +5398,9 @@ function SidebarSessionRows({
   sessionReviews,
   selectedSessionId,
   onSelectSession,
-}: Pick<SessionsPanelProps, "sessions" | "sessionReviews" | "selectedSessionId" | "onSelectSession">): JSX.Element | null {
+  onRenameSession,
+  onDeleteSidebarSession,
+}: Pick<SessionsPanelProps, "sessions" | "sessionReviews" | "selectedSessionId" | "onSelectSession" | "onRenameSession" | "onDeleteSidebarSession">): JSX.Element | null {
   return (
     <SessionRows
       sessions={sessions.map(session => ({
@@ -5371,9 +5410,12 @@ function SidebarSessionRows({
         running: session.status === "running" && !session.historyOnly,
         needsReview: needsSessionReview(session, sessionReviews),
         fromTask: session.fromTask,
+        readOnly: session.historyOnly,
       }))}
       selectedSessionId={selectedSessionId}
       onSelectSession={onSelectSession}
+      onRenameSession={onRenameSession}
+      onDeleteSession={onDeleteSidebarSession}
     />
   );
 }
@@ -5388,11 +5430,14 @@ type SessionsPanelProps = {
   setStatusFilter: (next: StatusFilter) => void;
   showAllHistory: boolean;
   loadingRunList: boolean;
-  hasMoreRuns: boolean;
-  loadingMoreRuns: boolean;
+  projectSessionCursors: Record<string, string | null>;
+  projectSessionLimits: Record<string, number>;
+  loadingMoreProjects: Record<string, boolean>;
+  onRenameSession: (id: string) => Promise<void>;
+  onDeleteSidebarSession: (id: string) => Promise<void>;
   onToggleShowAllHistory: (next: boolean) => void;
   onSelectSession: (sessionId: string) => void;
-  onLoadMoreRuns: () => Promise<void>;
+  onLoadMoreProjectSessions: (projectId: string) => Promise<void>;
   onNewSession: (projectId?: string) => void;
   mode: SidebarMode;
   setMode: (mode: SidebarMode) => void;
@@ -5416,11 +5461,14 @@ function SessionsPanel({
   setStatusFilter,
   showAllHistory,
   loadingRunList,
-  hasMoreRuns,
-  loadingMoreRuns,
+  projectSessionCursors,
+  projectSessionLimits,
+  loadingMoreProjects,
+  onRenameSession,
+  onDeleteSidebarSession,
   onToggleShowAllHistory,
   onSelectSession,
-  onLoadMoreRuns,
+  onLoadMoreProjectSessions,
   onNewSession,
   mode,
   setMode,
@@ -5448,7 +5496,8 @@ function SessionsPanel({
     }
     return groups;
   }, [sessions]);
-  const recents = sessionsByProject.get(null) ?? [];
+  const allRecents = sessionsByProject.get(null) ?? [];
+  const recents = allRecents.slice(0, projectSessionLimits.inbox || 10);
   const filterLabel = sessionFilters.find((filter) => filter.value === sessionFilterValue)?.label;
 
   useEffect(() => {
@@ -5530,7 +5579,8 @@ function SessionsPanel({
               <ul className="space-y-1">
                 {projects.map((project) => {
                   const expanded = Boolean(expandedProjects[project.id]);
-                  const projectSessions = sessionsByProject.get(project.id) ?? [];
+                  const allProjectSessions = sessionsByProject.get(project.id) ?? [];
+                  const projectSessions = allProjectSessions.slice(0, projectSessionLimits[project.id] || 10);
                   const Icon = expanded ? FolderOpen : Folder;
                   return (
                     <li key={project.id}>
@@ -5557,10 +5607,11 @@ function SessionsPanel({
                       </div>
                       {expanded ? (
                         <div className="ml-4 border-l border-card-border pl-2">
-                          <SidebarSessionRows sessions={projectSessions} sessionReviews={sessionReviews} selectedSessionId={selectedSessionId} onSelectSession={onSelectSession} />
+                          <SidebarSessionRows sessions={projectSessions} sessionReviews={sessionReviews} selectedSessionId={selectedSessionId} onSelectSession={onSelectSession} onRenameSession={onRenameSession} onDeleteSidebarSession={onDeleteSidebarSession} />
+                          {projectSessionCursors[project.id] || allProjectSessions.length > projectSessions.length ? <Button type="button" variant="ghost" size="sm" className="w-full justify-start" aria-label={`Show more sessions in ${project.name}`} disabled={loadingMoreProjects[project.id] || loadingRunList} onClick={() => void onLoadMoreProjectSessions(project.id)}>{loadingMoreProjects[project.id] ? "Loading…" : "Show more"}</Button> : null}
                           {projectSessions.length === 0 ? (
                             <p className="px-2 py-1.5 text-xs text-foreground/60">
-                              {hasMoreRuns && project.sessionCount > 0 ? "Load more to see earlier sessions." : "No sessions to show"}
+                              No sessions to show
                             </p>
                           ) : null}
                         </div>
@@ -5583,22 +5634,18 @@ function SessionsPanel({
               Recents
             </button>
             {recentsOpen ? (
-              <SidebarSessionRows sessions={recents} sessionReviews={sessionReviews} selectedSessionId={selectedSessionId} onSelectSession={onSelectSession} />
+              <div><SidebarSessionRows sessions={recents} sessionReviews={sessionReviews} selectedSessionId={selectedSessionId} onSelectSession={onSelectSession} onRenameSession={onRenameSession} onDeleteSidebarSession={onDeleteSidebarSession} />
+              {projectSessionCursors.inbox || allRecents.length > recents.length ? <Button type="button" variant="ghost" size="sm" className="w-full justify-start" aria-label="Show more recent sessions" disabled={loadingMoreProjects.inbox || loadingRunList} onClick={() => void onLoadMoreProjectSessions("inbox")}>{loadingMoreProjects.inbox ? "Loading…" : "Show more"}</Button> : null}</div>
             ) : null}
           </section>
 
-          {!loadingRunList && sessions.length === 0 && !hasMoreRuns ? (
+          {!loadingRunList && sessions.length === 0 && !Object.values(projectSessionCursors).some(Boolean) ? (
             <p className="px-2 text-xs text-foreground/60">
               {sessionFilterValue === "all" ? "No sessions yet" : "No sessions match this filter"}
             </p>
           ) : null}
 
-          {hasMoreRuns ? (
-            <Button type="button" variant="ghost" size="sm" onClick={() => void onLoadMoreRuns()} disabled={loadingMoreRuns || loadingRunList} className="w-full">
-              {loadingMoreRuns ? <LoaderCircle className="mr-1.5 h-4 w-4 animate-spin" /> : null}
-              Load more sessions
-            </Button>
-          ) : null}
+
         </nav>
       )}
 
@@ -6863,7 +6910,7 @@ type ClaudeRightPanelProps = {
   onStopTerminal: () => Promise<void>;
   onInterruptTerminal: () => Promise<void>;
   onSubmitTerminalInput: (rawInput?: string) => Promise<void>;
-  sessionAction: "archive" | "delete" | null;
+  sessionAction: "archive" | "delete" | "rename" | null;
   onArchiveSession: () => Promise<void>;
   onDeleteSession: () => Promise<void>;
   mobile?: boolean;

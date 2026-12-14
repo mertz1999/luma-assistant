@@ -139,6 +139,11 @@ export class MessageDatabase {
     `).run(key, value);
   }
 
+  getSessionTitles(): Map<string, string> {
+    const rows = this.db.prepare("SELECT key, value FROM meta WHERE substr(key, 1, 14) = 'session_title:'").all() as { key: string; value: string }[];
+    return new Map(rows.filter(row => row.value).map(row => [row.key.slice(14), row.value]));
+  }
+
   close(): void {
     this.db.close();
   }
