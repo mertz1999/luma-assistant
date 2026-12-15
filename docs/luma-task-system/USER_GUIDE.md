@@ -6,16 +6,30 @@ Open Luma and navigate to **`#/tasks`** (e.g. `http://localhost:5175/#/tasks`). 
 is a self-contained surface that shares Luma's shell, theme, authentication and live SSE stream.
 Use **← Back to Luma** to return to the main workspace.
 
-Pick the project you want to work in from the project selector at the top.
+The board opens in Kanban with **All projects** selected. Pick a project when you want to focus.
+
+## Four stages
+
+- **To do** — not started, paused, or approved and ready to continue.
+- **Working** — waiting to start, implementing, testing, checking results or deploying.
+- **Needs you** — review, requested changes, missing information, a failed run or an unfinished required deployment.
+- **Done** — requested work and required review/deployment are complete.
+
+Use **Start**, **Open session**, **Review result**, **Retry**, **Continue** or **Run again** as offered.
+Review a saved result before approving it. **Request changes** saves your feedback and starts a
+continuation when the prior run has finished. Required deployment still needs release verification
+after approval. Extra instructions and execution options live under **Advanced options** or
+**Execution settings**. The first message sends extra instructions, the frozen task specification
+and acceptance criteria, then clear instructions for reporting progress, Needs you and Done.
+
+**More actions → Queue next run** keeps an active chat running; the next attempt waits for it.
+Detailed engine statuses and history are preserved. Archived/cancelled tasks have a separate filter.
 
 ## Sections
 
-- **Dashboard** — live counts (in progress, queued, needs review, blocked, completed, deployed,
-  failed), active workers, autonomous-execution status and synchronization status.
-- **Tasks** — table or kanban view, search/status filters, and **New task**. Click any task for
-  the detail drawer: full specification + acceptance criteria, a status dropdown (transitions are
-  validated by the server), **Run now** (manual execution), and the immutable lifecycle history
-  with AI/human attribution.
+- **Dashboard** — four-stage counts, autonomous-execution status and synchronization status.
+- **Tasks** — responsive Kanban or table view, search/stage filters, and **New task**. Click any task
+  for its result, next action, instructions, session popup and immutable lifecycle history.
 - **Backlog** — capture quick ideas/bugs/tech-debt; **Convert to task** turns one into a full task.
 - **Scheduler** — enable/disable autonomous execution, pause/resume, **Emergency stop**, and the
   full configuration: concurrency (global + per-project), Claude/Codex/Cursor worker pools,

@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 import type { ExecutionConfig, Project } from "@luma/shared";
+import { TASK_STAGES, getTaskStage } from "@luma/shared";
 import { useUiStore } from "@/store/useUiStore";
 import { taskApi } from "./api";
 import { TasksView } from "./TasksView";
@@ -44,21 +45,22 @@ export function TaskSystemApp(): JSX.Element {
   const active = projectId;
 
   return (
-    <div className="flex h-screen bg-background text-foreground">
-      <aside className="flex w-36 shrink-0 sm:w-52 flex-col border-r border-card-border p-3">
-        <a href="#/" className="mb-4 text-xs text-foreground/60 hover:text-foreground">← Back to Luma</a>
-        <div className="mb-2 text-sm font-semibold">Task System</div>
-        <nav className="space-y-0.5">
-          {SECTIONS.map(s => (
-            <button key={s} onClick={() => setSection(s)} className={cn("w-full rounded-md px-2.5 py-1.5 text-left text-sm", section === s ? "bg-control-hover font-medium text-foreground" : "text-foreground/60 hover:text-foreground")}>
+    <div className="flex h-screen flex-col bg-background text-foreground sm:flex-row">
+      <aside className="flex w-full shrink-0 flex-col border-b border-card-border p-3 sm:w-44 sm:border-b-0 sm:border-r">
+        <a href="#/" className="mb-3 text-xs text-foreground/70 hover:text-foreground">← Back to Luma</a>
+        <div className="mb-2 hidden text-sm font-semibold sm:block">Task System</div>
+        <nav aria-label="Task navigation" className="flex flex-wrap gap-1 sm:block sm:space-y-1">
+          {(["Tasks", "Review Center"] as const).map(s => (
+            <button key={s} aria-current={section === s ? "page" : undefined} onClick={() => setSection(s)} className={cn("rounded-md px-2.5 py-2 text-left text-sm sm:w-full", section === s ? "bg-control-hover font-medium text-foreground" : "text-foreground/70 hover:text-foreground")}>
               {s}
               {s === "Review Center" && notifications.data?.unread ? <span className="ml-1 rounded-full bg-accent px-1.5 text-[10px] text-white">{notifications.data.unread}</span> : null}
             </button>
           ))}
+          <details open={section !== "Tasks" && section !== "Review Center" || undefined} className="text-sm"><summary className="cursor-pointer rounded-md px-2.5 py-2 text-foreground/70 focus-visible:outline focus-visible:outline-brand">Advanced</summary><div className="mt-1 space-y-1">{SECTIONS.filter(s => s !== "Tasks" && s !== "Review Center").map(s => <button key={s} aria-current={section === s ? "page" : undefined} onClick={() => setSection(s)} className={cn("block w-full rounded-md px-2.5 py-2 text-left text-sm", section === s ? "bg-control-hover font-medium" : "text-foreground/70 hover:text-foreground")}>{s}</button>)}</div></details>
         </nav>
       </aside>
 
-      <main className="min-w-0 flex-1 overflow-y-auto p-3 sm:p-5">
+      <main className="min-h-0 min-w-0 flex-1 overflow-y-auto p-3 sm:p-5">
         <div className="mb-4 flex flex-wrap items-center gap-3">
           <select aria-label="Project filter" value={active} onChange={e => setProjectId(e.target.value)} className="h-8 rounded-md border border-card-border bg-control px-2 text-sm">
             <option value="">ALL — All projects</option>
@@ -97,19 +99,12 @@ function Dashboard({ projectId }: { projectId: string }): JSX.Element {
   const orch = useQuery({ queryKey: ["tasks", "orch"], queryFn: taskApi.orchestratorConfig });
   const sync = useQuery({ queryKey: ["tasks", "sync"], queryFn: taskApi.syncStatus });
   const list = tasks.data ?? [];
-  const count = (f: (s: string) => boolean) => list.filter(t => f(t.status)).length;
+  const activeIds = new Set(orch.data?.active.map(execution => execution.taskId));
   return (
     <div>
       <SectionTitle title="Dashboard" />
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <Stat label="In progress" value={count(s => s === "IN_PROGRESS")} tone="text-brand" />
-        <Stat label="Queued / ready" value={count(s => s === "QUEUED" || s === "READY")} />
-        <Stat label="Needs review" value={count(s => s === "NEEDS_HUMAN_REVIEW")} tone="text-accent" />
-        <Stat label="Blocked" value={count(s => s === "BLOCKED")} tone="text-danger-fg" />
-        <Stat label="Completed" value={count(s => s === "COMPLETED")} tone="text-emerald-600" />
-        <Stat label="Deployed" value={count(s => s === "DEPLOYED")} tone="text-emerald-600" />
-        <Stat label="Failed" value={count(s => s === "FAILED")} tone="text-danger-fg" />
-        <Stat label="Active workers" value={orch.data?.active.length ?? 0} tone="text-brand" />
+        {TASK_STAGES.map(stage => <Stat key={stage.id} label={stage.label} value={list.filter(task => getTaskStage(task, activeIds.has(task.id)) === stage.id).length} />)}
       </div>
       <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
         <Card><CardHeader><CardTitle>Autonomous execution</CardTitle></CardHeader><CardContent className="text-sm">

@@ -10,6 +10,7 @@ import { TaskRuntime } from "./task-runtime.js";
 import { codexTasksArgs, claudeTasksConfig, ensureCursorTasksConfig } from "./runner-tasks.js";
 import { OrchestratorStore } from "./orchestrator-store.js";
 import { TaskOrchestrator } from "./orchestrator.js";
+import { buildTaskPrompt } from "./task-prompt.js";
 import { KnowledgeStore } from "./knowledge-store.js";
 import { createKnowledgeRouter } from "./knowledge-api.js";
 import { NotificationStore, Notifier } from "./notification-store.js";
@@ -7446,12 +7447,10 @@ const taskOrchestrator = new TaskOrchestrator({
         workspace = wt.path;
         orchestratorStore.update(execution.id, { branch, worktree_path: wt.path });
       }
-      const prompt = [
-        task.systemPrompt ? task.systemPrompt.trim() : "",
-        "You are an autonomous Luma task worker. Follow the luma-task-management skill exactly.",
-        `Your assigned task is "${task.title}" (#${task.seq}). Call task_get_current and task_get_spec for the authoritative specification and acceptance criteria (snapshot ${snapshot.id}), read project context and prior decisions, then implement it.`,
-        "Report progress, blockers and test results honestly via the luma-tasks tools, and request human review when required. Never fake tests, approvals, or completion; a finished run is not the same as a completed task.",
-      ].filter(Boolean).join("\n\n");
+      const feedback = task.reviewStatus === "CHANGES_REQUESTED"
+        ? taskStore.statusHistory(task.projectId, task.id).find(event => event.kind === "review_decision" && event.reviewStatus === "CHANGES_REQUESTED")?.note || ""
+        : "";
+      const prompt = buildTaskPrompt(task, snapshot, feedback);
       // Run exactly like a normal Luma session in this environment: use the app's default sandbox
       // (e.g. danger-full-access in cloud) so the luma-tasks MCP + shell work. A conservative
       // sandbox breaks MCP tool calls (approval/bwrap). Overridable per-run via the config.
@@ -7815,7 +7814,10 @@ app.use("/api", createSyncRouter(syncStore, SYNC_DEVICE_ID));
   app.post("/api/orchestrator/clear-emergency-stop", orch(() => ({ config: taskOrchestrator.clearEmergencyStop() })));
   app.post("/api/orchestrator/tick", orch(() => ({ started: taskOrchestrator.tick() })));
   app.get("/api/orchestrator/executions", orch(req => ({ executions: orchestratorStore.listExecutions({ taskId: typeof req.query.taskId === "string" ? req.query.taskId : undefined, projectId: typeof req.query.projectId === "string" ? req.query.projectId : undefined, limit: Number(req.query.limit) || 200 }) })));
-  app.post("/api/projects/:projectId/tasks/:taskId/run-now", orch(req => ({ execution: taskOrchestrator.runTaskNow(req.params.projectId, req.params.taskId) })));
+  app.post("/api/projects/:projectId/tasks/:taskId/run-now", orch(req => {
+    if (req.body?.restart !== undefined && typeof req.body.restart !== "boolean") throw new Error("restart must be a boolean.");
+    return { execution: taskOrchestrator.runTaskNow(req.params.projectId, req.params.taskId, { restart: req.body?.restart === true }) };
+  }));
   app.get("/api/notifications", orch(req => ({ notifications: notificationStore.list({ projectId: typeof req.query.projectId === "string" ? req.query.projectId : undefined, status: typeof req.query.status === "string" ? req.query.status : undefined, limit: Number(req.query.limit) || undefined }), unread: notificationStore.unreadCount(typeof req.query.projectId === "string" ? req.query.projectId : undefined) })));
   app.post("/api/notifications/:id/read", orch(req => { notificationStore.markRead(req.params.id); return { ok: true }; }));
   app.post("/api/notifications/read-all", orch(req => { notificationStore.markAllRead(typeof req.body?.projectId === "string" ? req.body.projectId : undefined); return { ok: true }; }));

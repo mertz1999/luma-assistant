@@ -15,6 +15,34 @@ function setup() {
   return { projects, tasks, project, close: () => projects.close() };
 }
 
+test("approving a result can finish it atomically, rejects stale reviews and preserves deployment requirements", () => {
+  const h = setup();
+  try {
+    for (const requiresDeployment of [false, true]) {
+      const task = h.tasks.createTask(h.project.id, { title: "Review result", requiresHumanReview: true, requiresDeployment });
+      h.tasks.updateStatus(h.project.id, task.id, { status: "READY" }, human);
+      h.tasks.updateStatus(h.project.id, task.id, { status: "QUEUED" }, human);
+      h.tasks.updateStatus(h.project.id, task.id, { status: "IN_PROGRESS" }, ai);
+      const pending = h.tasks.requestReview(h.project.id, task.id, { kind: "implementation", note: "Tests passed; review this result." }, ai);
+      assert.throws(() => h.tasks.recordReviewDecision(h.project.id, task.id, { decision: "APPROVED", finish: true, expectedRevision: pending.revision - 1 }, human), status(409));
+      assert.equal(h.tasks.getTask(h.project.id, task.id).reviewStatus, "REQUESTED");
+      assert.throws(() => h.tasks.recordReviewDecision(h.project.id, task.id, { decision: "APPROVED", finish: true }, ai), status(403));
+      const reviewed = h.tasks.recordReviewDecision(h.project.id, task.id, { decision: "APPROVED", finish: true, expectedRevision: pending.revision }, human);
+      assert.equal(reviewed.reviewStatus, "APPROVED");
+      assert.equal(reviewed.status, requiresDeployment ? "NEEDS_HUMAN_REVIEW" : "COMPLETED");
+      if (requiresDeployment) {
+        assert.throws(() => h.tasks.updateStatus(h.project.id, task.id, { status: "COMPLETED" }, ai), status(409));
+        h.tasks.updateStatus(h.project.id, task.id, { status: "IN_PROGRESS" }, ai);
+        h.tasks.updateStatus(h.project.id, task.id, { status: "DEPLOYING" }, ai);
+        assert.equal(h.tasks.updateStatus(h.project.id, task.id, { status: "DEPLOYED", note: "Verified deployed revision and health." }, ai).status, "DEPLOYED");
+      }
+      const current = h.tasks.getTask(h.project.id, task.id);
+      const edited = h.tasks.updateTask(h.project.id, task.id, { ...current, spec: "A different approved scope is required", expectedRevision: current.revision });
+      assert.equal(edited.reviewStatus, "NONE", "an approval cannot be reused for changed instructions");
+    }
+  } finally { h.close(); }
+});
+
 test("valid transitions are recorded with provenance; invalid transitions are rejected", () => {
   const { tasks, project, close } = setup();
   try {

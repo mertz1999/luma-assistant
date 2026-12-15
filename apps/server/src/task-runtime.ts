@@ -91,7 +91,18 @@ export class TaskRuntime {
       case "task_list": return { tasks: this.tasks.listTasks(projectId, input as Record<string, never>) };
       case "task_get": return { task: this.tasks.getTask(projectId, String(input.taskId)) };
       case "task_get_current": return { task: grant.taskId ? this.tasks.getTask(projectId, grant.taskId) : null };
-      case "task_get_spec": { const task = this.tasks.getTask(projectId, this.resolveTaskId(grant, input)); return { taskId: task.id, title: task.title, description: task.description, spec: task.spec, acceptanceCriteria: task.acceptanceCriteria, specRevision: task.specRevision, snapshot: task.activeSnapshotId ? this.tasks.getSnapshot(projectId, task.activeSnapshotId) : null }; }
+      case "task_get_spec": {
+        const task = this.tasks.getTask(projectId, this.resolveTaskId(grant, input));
+        const execution = grant.executionId && this.executions ? this.executions.getExecution(grant.executionId) : null;
+        if (execution && (execution.projectId !== projectId || execution.taskId !== task.id)) throw new ProjectError("Execution is not assigned to this task.", 403);
+        const snapshotId = execution?.snapshotId || task.activeSnapshotId;
+        const snapshot = snapshotId ? this.tasks.getSnapshot(projectId, snapshotId) : null;
+        if (snapshot && snapshot.taskId !== task.id) throw new ProjectError("Snapshot is not assigned to this task.", 403);
+        const specification = grant.taskId && snapshot ? snapshot : task;
+        return { taskId: task.id, title: specification.title, description: specification.description,
+          spec: specification.spec, acceptanceCriteria: specification.acceptanceCriteria,
+          specRevision: specification.specRevision, snapshot };
+      }
       case "task_get_history": return { history: this.tasks.statusHistory(projectId, this.resolveTaskId(grant, input)) };
     }
 
@@ -128,7 +139,7 @@ export class TaskRuntime {
     task_get_spec: "Read a task's full specification and acceptance criteria (plus the frozen execution snapshot, if any).",
     task_get_history: "Read a task's immutable status/lifecycle history.",
     task_create: "Create a new task (e.g. a discovered follow-up) in this project.",
-    task_update_status: "Report a task status transition. Luma validates the transition and your permissions.",
+    task_update_status: "Update the task, not just chat prose. Board stages: To do=BACKLOG/READY/PAUSED; Working=QUEUED/IN_PROGRESS/TESTING/AI_REVIEW/DEPLOYING; Needs you=NEEDS_HUMAN_REVIEW/BLOCKED/FAILED/CHANGES_REQUESTED/ROLLED_BACK; Done=COMPLETED/DEPLOYED only after required verification, review and deployment. Luma validates permissions and transitions.",
     task_update_progress: "Report task progress (0-100) with a short note.",
     task_add_comment: "Add a comment or feedback note to a task.",
     task_report_blocker: "Report that a task is blocked, explaining exactly what is required to continue.",

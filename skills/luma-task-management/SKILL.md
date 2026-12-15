@@ -18,6 +18,21 @@ use the read tools to help the user and only create/modify tasks when they ask.
 
 ## Workflow for an assigned task
 
+The board shows **To do**, **Working**, **Needs you** and **Done**. These are presentation groups;
+the MCP tools still accept the internal statuses below. Update the real task through the tools,
+not only by describing a status in your chat response. The first task message includes additional
+instructions, the frozen user specification and acceptance criteria, followed by this workflow.
+
+- **Working:** `IN_PROGRESS`, `TESTING`, `AI_REVIEW` or `DEPLOYING`, matching actual work.
+- **Needs you:** call `task_request_review` for a required human decision/approval, or
+  `task_report_blocker` for missing information/access. Explain the exact next action. Report
+  `FAILED` with a reason when the requested result cannot be delivered.
+- **Done:** submit the result and report `COMPLETED` only after scope and verification are
+  satisfied, required human approval is granted, and any required deployment is verified.
+  Use `DEPLOYED` only with real release and health evidence. A successful runner exit or 100%
+  progress does not complete a task. Confirm final status with `task_get_current` before ending.
+- Preserve other active chats/tasks. Do not stop unrelated work or create duplicate executions.
+
 1. **Identify the assignment.** Call `task_get_current`. Read its id, title and status.
 2. **Read the full specification.** Call `task_get_spec` — read the spec, acceptance criteria,
    and the frozen execution snapshot. The snapshot is the authoritative version for this run;

@@ -24,10 +24,10 @@ export const taskApi = {
     request<{ task: Task }>(`/api/projects/${projectId}/tasks/${taskId}`, { method: "PATCH", body: JSON.stringify(body) }).then(d => d.task),
   updateTaskStatus: (projectId: string, taskId: string, status: TaskStatus, note = "") =>
     request<{ task: Task }>(`/api/projects/${projectId}/tasks/${taskId}/status`, { method: "POST", body: JSON.stringify({ status, note }) }).then(d => d.task),
-  reviewDecision: (projectId: string, taskId: string, decision: string, note = "") =>
-    request(`/api/projects/${projectId}/tasks/${taskId}/review-decision`, { method: "POST", body: JSON.stringify({ decision, note }) }),
+  reviewDecision: (projectId: string, taskId: string, decision: string, note = "", finish = false, expectedRevision?: number) =>
+    request(`/api/projects/${projectId}/tasks/${taskId}/review-decision`, { method: "POST", body: JSON.stringify({ decision, note, finish, expectedRevision }) }),
   taskHistory: (projectId: string, taskId: string) => request<{ history: TaskStatusEvent[] }>(`/api/projects/${projectId}/tasks/${taskId}/history`).then(d => d.history),
-  runTaskNow: (projectId: string, taskId: string) => request<{ execution: TaskExecution }>(`/api/projects/${projectId}/tasks/${taskId}/run-now`, { method: "POST", body: "{}" }).then(d => d.execution),
+  runTaskNow: (projectId: string, taskId: string, options: { restart?: boolean } = {}) => request<{ execution: TaskExecution }>(`/api/projects/${projectId}/tasks/${taskId}/run-now`, { method: "POST", body: JSON.stringify(options) }).then(d => d.execution),
   archiveTask: (projectId: string, taskId: string, expectedRevision: number) =>
     request(`/api/projects/${projectId}/tasks/${taskId}/archive`, { method: "POST", body: JSON.stringify({ expectedRevision }) }),
 

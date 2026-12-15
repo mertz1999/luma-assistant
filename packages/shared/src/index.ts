@@ -1,6 +1,7 @@
 import { z } from "zod";
 export * from "./projects.js";
 export * from "./tasks.js";
+export * from "./task-stages.js";
 export * from "./knowledge.js";
 export * from "./sync.js";
 export * from "./remote.js";

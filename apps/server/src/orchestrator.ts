@@ -168,11 +168,14 @@ export class TaskOrchestrator {
 
   // Manual override: start a specific task now, bypassing enabled/paused/schedule but still
   // honouring the lease (no duplicate execution) and emergency stop.
-  runTaskNow(projectId: string, taskId: string): TaskExecution {
+  runTaskNow(projectId: string, taskId: string, options: { restart?: boolean } = {}): TaskExecution {
     const config = this.getConfig();
     if (config.emergencyStopped) throw new Error("Autonomous execution is under emergency stop. Clear it first.");
-    const task = this.deps.tasks.getTask(projectId, taskId);
+    let task = this.deps.tasks.getTask(projectId, taskId);
     if (this.deps.store.hasActiveExecution(taskId)) throw new Error("This task already has an active execution.");
+    if (options.restart || task.archivedAt !== null || ["BACKLOG", "DEPLOYED", "CANCELLED"].includes(task.status)) {
+      task = this.deps.tasks.updateStatus(projectId, taskId, { status: "READY", note: "Started a new attempt from the task board." }, SYSTEM);
+    }
     const runner = task.assignedRunner === "auto" ? config.defaultRunner : task.assignedRunner;
     const exec = this.claimAndStart(task, config, runner, this.environmentFor(task), true);
     if (!exec) throw new Error("Could not start the task; it may already be running.");
@@ -191,6 +194,14 @@ export class TaskOrchestrator {
     if (!exec || exec.status !== "running") return;
     if (outcome === "completed") {
       this.deps.store.finish(exec.id, "succeeded", { resultSummary: "Run completed." });
+      // A worker exit never proves task completion. Surface an unfinished handoff instead of
+      // leaving an idle task in Working forever. A human's queued next attempt stays intact.
+      const task = this.deps.tasks.getTask(exec.projectId, exec.taskId);
+      if (["IN_PROGRESS", "TESTING", "AI_REVIEW"].includes(task.status)) {
+        this.deps.tasks.requestReview(exec.projectId, exec.taskId, { kind: "implementation", note: "The session finished without a final task outcome. Review the result or continue the task; completion has not been assumed." }, SYSTEM);
+      } else if (task.status === "DEPLOYING") {
+        this.safeStatus(exec, "FAILED", "The session ended before deployment was confirmed. Check the deployment and session before retrying.");
+      }
     } else {
       this.deps.store.finish(exec.id, outcome === "stopped" ? "stopped" : "failed", { error: error ?? outcome });
       this.maybeRetry(exec);

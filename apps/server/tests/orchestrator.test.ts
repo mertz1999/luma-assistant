@@ -87,7 +87,7 @@ test("a completed run does not auto-complete the task; failures retry up to maxA
     const run1 = h.runner.lastRunId();
     h.orch.onRunOutcome(run1, "completed");
     assert.equal(h.store.getExecutionByRunId(run1)!.status, "succeeded");
-    assert.equal(h.tasks.getTask(h.project.id, t.id).status, "IN_PROGRESS", "run success != task completion");
+    assert.equal(h.tasks.getTask(h.project.id, t.id).status, "NEEDS_HUMAN_REVIEW", "an idle unfinished task needs attention, not automatic completion");
     // Now exercise retry on a fresh task.
     const r = h.ready("Flaky");
     h.orch.tick();
@@ -113,6 +113,33 @@ test("pause, emergency stop and manual run behave correctly", () => {
     assert.ok(h.runner.stopped.includes(exec.runId!), "running run is stopped");
     assert.equal(h.store.getExecution(exec.id).status, "stopped");
     assert.equal(h.tasks.getTask(h.project.id, t.id).status, "FAILED");
+  } finally { h.close(); }
+});
+
+test("restart checks the active lease before resetting anything and never stops another worker", () => {
+  const h = setup();
+  try {
+    const first = h.ready("First"), other = h.ready("Other");
+    h.orch.tick();
+    const before = h.tasks.getTask(h.project.id, first.id);
+    assert.throws(() => h.orch.runTaskNow(h.project.id, first.id, { restart: true }), /active execution/);
+    assert.deepEqual(h.tasks.getTask(h.project.id, first.id), before);
+    assert.equal(h.store.activeExecutions().length, 2); assert.deepEqual(h.runner.stopped, []);
+    assert.ok(h.store.activeExecutions().some(execution => execution.taskId === other.id));
+  } finally { h.close(); }
+});
+
+test("Start accepts a new task and Continue preserves approval and requested changes", () => {
+  const h = setup({ enabled: false });
+  try {
+    const task = h.tasks.createTask(h.project.id, { title: "New task", requiresHumanReview: true, requiresDeployment: true });
+    const first = h.orch.runTaskNow(h.project.id, task.id);
+    const review = h.tasks.requestReview(h.project.id, task.id, { kind: "implementation", note: "Ready for review" });
+    h.orch.onRunOutcome(first.runId!, "completed");
+    h.tasks.recordReviewDecision(h.project.id, task.id, { decision: "APPROVED", finish: true, expectedRevision: review.revision });
+    const continued = h.orch.runTaskNow(h.project.id, task.id);
+    assert.equal(h.tasks.getTask(h.project.id, task.id).reviewStatus, "APPROVED");
+    assert.equal(continued.attempt, 2);
   } finally { h.close(); }
 });
 

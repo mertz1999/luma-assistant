@@ -141,10 +141,10 @@ export class TaskStore {
       const now = Date.now();
       this.db.prepare(`UPDATE tasks SET repository_id = ?, title = ?, description = ?, spec = ?, acceptance_criteria = ?, system_prompt = ?, priority = ?, assigned_runner = ?, model = ?,
         reasoning_effort = ?, execution_environment = ?, scheduled_start_at = ?, deadline_at = ?, max_execution_ms = ?, max_attempts = ?, requires_human_review = ?,
-        requires_deployment = ?, spec_revision = ?, revision = revision + 1, updated_at = ? WHERE project_id = ? AND id = ?`)
+        requires_deployment = ?, spec_revision = ?, review_status = ?, revision = revision + 1, updated_at = ? WHERE project_id = ? AND id = ?`)
         .run(data.repositoryId ?? null, data.title, data.description, data.spec, data.acceptanceCriteria, data.systemPrompt, data.priority, data.assignedRunner, data.model,
           data.reasoningEffort, data.executionEnvironment, data.scheduledStartAt ?? null, data.deadlineAt ?? null, data.maxExecutionMs ?? null, data.maxAttempts,
-          Number(data.requiresHumanReview), Number(data.requiresDeployment), specRevision, now, projectId, id);
+          Number(data.requiresHumanReview), Number(data.requiresDeployment), specRevision, specChanged && before.reviewStatus === "APPROVED" ? "NONE" : before.reviewStatus, now, projectId, id);
       this.writeDependencies(projectId, id, data.dependencies);
       const updated = this.taskRow(projectId, id);
       if (specChanged) this.recordSpecRevision(updated, specRevision, data.reason, actor);
@@ -239,6 +239,8 @@ export class TaskStore {
     if (target === "CANCELLED") throw new ProjectError("Only a human can cancel a task.", 403);
     if (["COMPLETED", "DEPLOYING", "DEPLOYED"].includes(target) && task.requiresHumanReview && task.reviewStatus !== "APPROVED")
       throw new ProjectError("This task requires human review before completion or deployment. Request review (NEEDS_HUMAN_REVIEW) instead.", 403);
+    if (target === "COMPLETED" && task.requiresDeployment && task.deploymentStatus !== "DEPLOYED")
+      throw new ProjectError("This task requires a verified deployment before Done. Report DEPLOYED with evidence, or request review/report a blocker.", 409);
   }
 
   private lifecycle(projectId: string, id: string, actor: TaskActor, mutate: (before: Task) => { note: string; kind: TaskLifecycleKind; fromStatus: TaskStatus | null }, allowInactive = false): Task {
@@ -315,7 +317,15 @@ export class TaskStore {
     const data = reviewDecisionSchema.parse(input);
     if (actor.kind !== "user") throw new ProjectError("Only a human can approve, reject or request changes on a review.", 403);
     return this.lifecycle(projectId, id, actor, before => {
-      this.bump(projectId, id, { review_status: data.decision });
+      if (data.expectedRevision !== undefined && data.expectedRevision !== before.revision)
+        throw new ProjectError("Task changed in another session. Refresh before reviewing.", 409);
+      const sets: Record<string, unknown> = { review_status: data.decision };
+      if (data.finish && data.decision === "APPROVED" && (!before.requiresDeployment || before.deploymentStatus === "DEPLOYED" || before.status === "DEPLOYED")) {
+        const status = before.status === "DEPLOYED" ? "DEPLOYED" : "COMPLETED";
+        this.assertTransition(before.status, status);
+        sets.status = status; sets.progress = 100; sets.blocker = null;
+      }
+      this.bump(projectId, id, sets);
       if (data.decision === "CHANGES_REQUESTED" && taskStatusTransitions[before.status]?.includes("CHANGES_REQUESTED")) this.bump(projectId, id, { status: "CHANGES_REQUESTED" });
       return { note: data.note, kind: "review_decision", fromStatus: before.status };
     });
