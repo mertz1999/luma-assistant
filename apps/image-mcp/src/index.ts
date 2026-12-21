@@ -278,6 +278,15 @@ function toolFailure(error: unknown) {
   };
 }
 
+// Reuse immutable schemas: repeated tool discovery must not allocate new schema graphs.
+const showImageInputSchema = z.object({
+  session_id: z.string().min(1).describe("The current Luma session id from the prompt context."),
+  source: z.string().min(1).describe("Absolute/relative local image path or HTTP(S) image URL."),
+  caption: z.string().max(4000).optional().describe("Optional caption/message text to show with the image."),
+  alt: z.string().max(500).optional().describe("Optional accessibility alt text for the image."),
+  cwd: z.string().optional().describe("Base directory for resolving relative local paths. Defaults to the repo root."),
+});
+
 function createServer(): McpServer {
   const server = new McpServer(
     { name: MCP_NAME, version: "0.1.0" },
@@ -292,13 +301,7 @@ function createServer(): McpServer {
     {
       title: "Show Image In Luma Chat",
       description: "Validate a local image path or HTTP(S) image URL, then render it inline in the target Luma Assistant session.",
-      inputSchema: {
-        session_id: z.string().min(1).describe("The current Luma session id from the prompt context."),
-        source: z.string().min(1).describe("Absolute/relative local image path or HTTP(S) image URL."),
-        caption: z.string().max(4000).optional().describe("Optional caption/message text to show with the image."),
-        alt: z.string().max(500).optional().describe("Optional accessibility alt text for the image."),
-        cwd: z.string().optional().describe("Base directory for resolving relative local paths. Defaults to the repo root."),
-      },
+      inputSchema: showImageInputSchema,
     },
     async (args) => {
       try {
@@ -313,6 +316,7 @@ function createServer(): McpServer {
 }
 
 const app = createMcpExpressApp({ host: MCP_HOST });
+const mcpRequests = { active: 0, completed: 0 };
 
 app.get("/health", (_req, res) => {
   res.json({
@@ -323,23 +327,34 @@ app.get("/health", (_req, res) => {
     apiBase: LUMA_API_BASE,
     maxBytes: MAX_BYTES,
     maxHeight: MAX_HEIGHT,
+    mcpRequests: { ...mcpRequests },
+    memory: process.memoryUsage(),
   });
 });
 
 app.post("/mcp", async (req, res) => {
   const server = createServer();
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+  mcpRequests.active++;
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    mcpRequests.active--;
+    mcpRequests.completed++;
+    void transport.close().catch(() => {});
+    void server.close().catch(() => {});
+  };
+  // Register before handling: a completed response can close before handleRequest resolves.
+  res.once("close", cleanup);
   try {
     await server.connect(transport);
+    if (res.destroyed) { cleanup(); return; }
     await transport.handleRequest(req, res, req.body);
-    res.on("close", () => {
-      void transport.close();
-      void server.close();
-    });
   } catch (error) {
     // eslint-disable-next-line no-console
     console.error("[image-mcp] request failed", error);
-    if (!res.headersSent) {
+    if (!res.headersSent && !res.destroyed) {
       res.status(500).json({
         jsonrpc: "2.0",
         error: {
@@ -349,6 +364,9 @@ app.post("/mcp", async (req, res) => {
         id: null,
       });
     }
+    cleanup();
+  } finally {
+    if (res.writableEnded || res.destroyed) cleanup();
   }
 });
 
@@ -360,7 +378,7 @@ app.delete("/mcp", (_req, res) => {
   res.status(405).json({ error: "Stateless MCP transport does not keep sessions." });
 });
 
-app.listen(MCP_PORT, MCP_HOST, (error?: Error) => {
+const httpServer = app.listen(MCP_PORT, MCP_HOST, (error?: Error) => {
   if (error) {
     // eslint-disable-next-line no-console
     console.error("[image-mcp] failed to start", error);
@@ -369,3 +387,12 @@ app.listen(MCP_PORT, MCP_HOST, (error?: Error) => {
   // eslint-disable-next-line no-console
   console.log(`[image-mcp] listening on http://${MCP_HOST}:${MCP_PORT}/mcp`);
 });
+let closing = false;
+function shutdown(): void {
+  if (closing) return;
+  closing = true;
+  httpServer.close(() => process.exit(0));
+  httpServer.closeIdleConnections();
+}
+process.once("SIGTERM", shutdown);
+process.once("SIGINT", shutdown);

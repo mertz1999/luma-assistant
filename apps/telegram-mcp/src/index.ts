@@ -893,6 +893,49 @@ function formatErrorMessage(error: unknown): string {
   return parts.join("; ");
 }
 
+// Reuse immutable schemas: repeated tool discovery must not allocate new schema graphs.
+const testConnectionInputSchema = z.object({
+  chat_id: z.union([z.string(), z.number()]).optional().describe("Telegram chat id. Defaults to TELEGRAM_CHAT_ID."),
+  message_thread_id: z.union([z.string(), z.number()]).nullable().optional().describe("Telegram topic/thread id. Defaults to TELEGRAM_MESSAGE_FILE_THREAD_ID."),
+});
+
+const sendMessageInputSchema = z.object({
+  text: z.string().min(1).max(4096).describe("Telegram message text. Telegram limits messages to 4096 characters."),
+  chat_id: z.union([z.string(), z.number()]).optional().describe("Telegram chat id. Defaults to TELEGRAM_CHAT_ID."),
+  message_thread_id: z.union([z.string(), z.number()]).nullable().optional().describe("Telegram topic/thread id. Defaults to TELEGRAM_MESSAGE_TEXT_THREAD_ID, then TELEGRAM_MESSAGE_FILE_THREAD_ID."),
+  parse_mode: z.enum(["HTML", "Markdown", "MarkdownV2"]).optional().describe("Optional Telegram parse mode."),
+  disable_notification: z.boolean().optional().describe("Whether Telegram should send the message silently."),
+  reply_markup: z.record(z.string(), z.unknown()).optional().describe("Optional Telegram reply_markup (inline keyboard, force reply, etc.)."),
+});
+
+const sendFileInputSchema = z.object({
+  path: z.string().min(1).describe("Absolute file path, or path relative to cwd/the app root."),
+  cwd: z.string().optional().describe("Base directory for relative path. The resolved file must remain under TELEGRAM_ALLOWED_ROOTS."),
+  caption: z.string().max(1024).optional().describe("Optional Telegram document caption."),
+  chat_id: z.union([z.string(), z.number()]).optional().describe("Telegram chat id. Defaults to TELEGRAM_CHAT_ID."),
+  message_thread_id: z.union([z.string(), z.number()]).nullable().optional().describe("Telegram topic/thread id. Defaults to TELEGRAM_MESSAGE_FILE_THREAD_ID."),
+  disable_notification: z.boolean().optional().describe("Whether Telegram should send the document silently."),
+});
+
+const getLastUploadedFileInputSchema = z.object({
+  chat_id: z.union([z.string(), z.number()]).optional().describe("Telegram chat id. Defaults to TELEGRAM_CHAT_ID."),
+  message_thread_id: z.union([z.string(), z.number()]).nullable().optional().describe(
+    "Telegram topic/thread id. Defaults to TELEGRAM_MESSAGE_FILE_THREAD_ID. Pass null to search all topics in the chat.",
+  ),
+  save_dir: z.string().optional().describe(
+    "Directory where the document should be saved. Defaults to TELEGRAM_DOWNLOAD_DIR or .luma/telegram-uploads under the first allowed root.",
+  ),
+  cwd: z.string().optional().describe(
+    "Base directory for a relative save_dir. The resolved directory must remain under TELEGRAM_ALLOWED_ROOTS.",
+  ),
+  include_text: z.boolean().optional().describe(
+    "Include UTF-8 content for recognized text/code files. Defaults to true; binary files are still saved and return a path.",
+  ),
+  max_text_bytes: z.number().int().positive().optional().describe(
+    "Maximum leading text bytes to return, capped by TELEGRAM_MAX_TEXT_READ_BYTES (default 262144).",
+  ),
+});
+
 function createServer(): McpServer {
   const server = new McpServer(
     { name: MCP_NAME, version: "0.1.0" },
@@ -907,10 +950,7 @@ function createServer(): McpServer {
     {
       title: "Test Telegram Connection",
       description: "Verify the Telegram bot token and target chat/thread by sending a chat action without posting a message.",
-      inputSchema: {
-        chat_id: z.union([z.string(), z.number()]).optional().describe("Telegram chat id. Defaults to TELEGRAM_CHAT_ID."),
-        message_thread_id: z.union([z.string(), z.number()]).nullable().optional().describe("Telegram topic/thread id. Defaults to TELEGRAM_MESSAGE_FILE_THREAD_ID."),
-      },
+      inputSchema: testConnectionInputSchema,
     },
     async ({ chat_id, message_thread_id }) => {
       try {
@@ -926,14 +966,7 @@ function createServer(): McpServer {
     {
       title: "Send Message To Telegram",
       description: "Post a plain text message to the configured Telegram group topic using Telegram sendMessage.",
-      inputSchema: {
-        text: z.string().min(1).max(4096).describe("Telegram message text. Telegram limits messages to 4096 characters."),
-        chat_id: z.union([z.string(), z.number()]).optional().describe("Telegram chat id. Defaults to TELEGRAM_CHAT_ID."),
-        message_thread_id: z.union([z.string(), z.number()]).nullable().optional().describe("Telegram topic/thread id. Defaults to TELEGRAM_MESSAGE_TEXT_THREAD_ID, then TELEGRAM_MESSAGE_FILE_THREAD_ID."),
-        parse_mode: z.enum(["HTML", "Markdown", "MarkdownV2"]).optional().describe("Optional Telegram parse mode."),
-        disable_notification: z.boolean().optional().describe("Whether Telegram should send the message silently."),
-        reply_markup: z.record(z.string(), z.unknown()).optional().describe("Optional Telegram reply_markup (inline keyboard, force reply, etc.)."),
-      },
+      inputSchema: sendMessageInputSchema,
     },
     async (args) => {
       try {
@@ -949,14 +982,7 @@ function createServer(): McpServer {
     {
       title: "Send File To Telegram",
       description: "Upload a local file to the configured Telegram group topic using Telegram sendDocument.",
-      inputSchema: {
-        path: z.string().min(1).describe("Absolute file path, or path relative to cwd/the app root."),
-        cwd: z.string().optional().describe("Base directory for relative path. The resolved file must remain under TELEGRAM_ALLOWED_ROOTS."),
-        caption: z.string().max(1024).optional().describe("Optional Telegram document caption."),
-        chat_id: z.union([z.string(), z.number()]).optional().describe("Telegram chat id. Defaults to TELEGRAM_CHAT_ID."),
-        message_thread_id: z.union([z.string(), z.number()]).nullable().optional().describe("Telegram topic/thread id. Defaults to TELEGRAM_MESSAGE_FILE_THREAD_ID."),
-        disable_notification: z.boolean().optional().describe("Whether Telegram should send the document silently."),
-      },
+      inputSchema: sendFileInputSchema,
     },
     async (args) => {
       try {
@@ -973,24 +999,7 @@ function createServer(): McpServer {
       title: "Get Last Uploaded Telegram File",
       description:
         "Find the latest document uploaded by a user in the configured Telegram chat/topic, save it locally, and optionally return readable text content. Reuses the saved copy when there is no newer upload.",
-      inputSchema: {
-        chat_id: z.union([z.string(), z.number()]).optional().describe("Telegram chat id. Defaults to TELEGRAM_CHAT_ID."),
-        message_thread_id: z.union([z.string(), z.number()]).nullable().optional().describe(
-          "Telegram topic/thread id. Defaults to TELEGRAM_MESSAGE_FILE_THREAD_ID. Pass null to search all topics in the chat.",
-        ),
-        save_dir: z.string().optional().describe(
-          "Directory where the document should be saved. Defaults to TELEGRAM_DOWNLOAD_DIR or .luma/telegram-uploads under the first allowed root.",
-        ),
-        cwd: z.string().optional().describe(
-          "Base directory for a relative save_dir. The resolved directory must remain under TELEGRAM_ALLOWED_ROOTS.",
-        ),
-        include_text: z.boolean().optional().describe(
-          "Include UTF-8 content for recognized text/code files. Defaults to true; binary files are still saved and return a path.",
-        ),
-        max_text_bytes: z.number().int().positive().optional().describe(
-          "Maximum leading text bytes to return, capped by TELEGRAM_MAX_TEXT_READ_BYTES (default 262144).",
-        ),
-      },
+      inputSchema: getLastUploadedFileInputSchema,
     },
     async (args) => {
       try {
@@ -1005,6 +1014,7 @@ function createServer(): McpServer {
 }
 
 const app = createMcpExpressApp({ host: MCP_HOST });
+const mcpRequests = { active: 0, completed: 0 };
 
 app.get("/health", (_req, res) => {
   const required = [
@@ -1024,23 +1034,35 @@ app.get("/health", (_req, res) => {
     allowedRoots,
     telegramApiMode: usesHostedTelegramApi() ? "hosted" : "local",
     missingEnv: missing,
+    mcpRequests: { ...mcpRequests },
+    memory: process.memoryUsage(),
   });
 });
 
 app.post("/mcp", async (req, res) => {
   const server = createServer();
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+  mcpRequests.active++;
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    mcpRequests.active--;
+    mcpRequests.completed++;
+    void transport.close().catch(() => {});
+    void server.close().catch(() => {});
+  };
+  // handleRequest can end the response before its promise resolves. Attach this first so
+  // short initialize/tools/list/notification requests do not retain an entire MCP server.
+  res.once("close", cleanup);
   try {
     await server.connect(transport);
+    if (res.destroyed) { cleanup(); return; }
     await transport.handleRequest(req, res, req.body);
-    res.on("close", () => {
-      void transport.close();
-      void server.close();
-    });
   } catch (error) {
     // eslint-disable-next-line no-console
     console.error("[telegram-mcp] request failed", error);
-    if (!res.headersSent) {
+    if (!res.headersSent && !res.destroyed) {
       res.status(500).json({
         jsonrpc: "2.0",
         error: {
@@ -1050,6 +1072,9 @@ app.post("/mcp", async (req, res) => {
         id: null,
       });
     }
+    cleanup();
+  } finally {
+    if (res.writableEnded || res.destroyed) cleanup();
   }
 });
 
@@ -1069,7 +1094,7 @@ app.delete("/mcp", (_req, res) => {
   });
 });
 
-app.listen(MCP_PORT, MCP_HOST, (error?: Error) => {
+const httpServer = app.listen(MCP_PORT, MCP_HOST, (error?: Error) => {
   if (error) {
     // eslint-disable-next-line no-console
     console.error("[telegram-mcp] failed to start", error);
@@ -1078,3 +1103,12 @@ app.listen(MCP_PORT, MCP_HOST, (error?: Error) => {
   // eslint-disable-next-line no-console
   console.log(`[telegram-mcp] listening on http://${MCP_HOST}:${MCP_PORT}/mcp`);
 });
+let closing = false;
+function shutdown(): void {
+  if (closing) return;
+  closing = true;
+  httpServer.close(() => process.exit(0));
+  httpServer.closeIdleConnections();
+}
+process.once("SIGTERM", shutdown);
+process.once("SIGINT", shutdown);

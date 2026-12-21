@@ -55,8 +55,12 @@ const apps = [
   {
     name: 'luma-telegram-mcp',
     cwd: root,
-    script: 'npm',
-    args: 'run start -w @luma/telegram-mcp',
+    script: path.join(root, 'apps/telegram-mcp/dist/index.js'),
+    args: [],
+    interpreter: 'node',
+    node_args: `--max-old-space-size=${process.env.MCP_HEAP_MB || 384}`,
+    max_memory_restart: process.env.MCP_MAX_MEMORY || '768M',
+    kill_timeout: 150000,
     env: {
       ...process.env,
       NODE_ENV: 'production',
@@ -72,8 +76,12 @@ const apps = [
   {
     name: 'luma-image-mcp',
     cwd: root,
-    script: 'npm',
-    args: 'run start -w @luma/image-mcp',
+    script: path.join(root, 'apps/image-mcp/dist/index.js'),
+    args: [],
+    interpreter: 'node',
+    node_args: `--max-old-space-size=${process.env.MCP_HEAP_MB || 384}`,
+    max_memory_restart: process.env.MCP_MAX_MEMORY || '768M',
+    kill_timeout: 150000,
     env: {
       ...process.env,
       NODE_ENV: 'production',
