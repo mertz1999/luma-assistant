@@ -29,7 +29,18 @@ export function codexInput(prompt: string, skills: SkillListItem[], images: stri
 
 export async function runCodexApp(rpc: NativeRpc, runId: string, config: RunConfig, prompt: string, selections: SkillListItem[], images: string[], emit: (value: WireMessage) => void, extraRoots: string[] = [], resumePath?: string): Promise<void> {
   const items = new Map<string, WireMessage>();
+  let threadId: string | undefined;
+  let turnId: string | undefined;
+  let finished = false;
+  let startupError: Error | undefined;
+  const pending: WireMessage[] = [];
+  let pendingBytes = 0;
+  const notifications = new Set([
+    "item/started", "item/completed", "item/agentMessage/delta",
+    "item/commandExecution/outputDelta", "thread/tokenUsage/updated", "turn/completed", "error",
+  ]);
   rpc.onMessage = m => {
+    if (finished || startupError) return;
     const p = m.params || {};
     if (m.id !== undefined && m.method) {
       const reply = (result: unknown) => rpc.send({ id: m.id, result });
@@ -54,6 +65,22 @@ export async function runCodexApp(rpc: NativeRpc, runId: string, config: RunConf
       } else rpc.send({ id: m.id, error: { code: -32601, message: "This request is not supported by Luma." } });
       return;
     }
+    if (!notifications.has(m.method)) return;
+    const eventTurnId = p.turnId ?? p.turn?.id;
+    if (typeof p.threadId !== "string" || typeof eventTurnId !== "string") return;
+    if (threadId && p.threadId !== threadId) return;
+    // App-server also streams child-agent events. A reviewer's completion must
+    // never finish this run or close the connection underneath its parent.
+    if (!threadId || !turnId) {
+      pendingBytes += Buffer.byteLength(JSON.stringify(m));
+      if (pending.length >= 256 || pendingBytes > 2 * 1024 * 1024) {
+        startupError = new Error("Codex sent too many events before confirming the active turn.");
+        pending.length = 0;
+        rpc.close();
+      } else pending.push(m);
+      return;
+    }
+    if (p.threadId !== threadId || eventTurnId !== turnId) return;
     if (m.method === "item/started" || m.method === "item/completed") {
       const item = normalizeNativeItem(p.item || {});
       if (item) { items.set(item.id, item); emit({ type: m.method === "item/started" ? "item.started" : "item.completed", item }); }
@@ -67,6 +94,7 @@ export async function runCodexApp(rpc: NativeRpc, runId: string, config: RunConf
       if (usage) emit({ type: "turn.usage", usage: { input_tokens: usage.inputTokens, output_tokens: usage.outputTokens, cached_input_tokens: usage.cachedInputTokens } });
     } else if (m.method === "turn/completed") {
       const turn = p.turn || {};
+      finished = true;
       emit(turn.status === "completed" ? { type: "turn.completed" } : turn.status === "interrupted" ? { type: "turn.interrupted" } : { type: "turn.failed", error: turn.error || { message: "Codex turn failed." } });
       nativeRequests.removeRun(runId); rpc.close();
     } else if (m.method === "error" && !p.willRetry) emit({ type: "error", message: p.error?.message || "Codex reported an error." });
@@ -76,7 +104,15 @@ export async function runCodexApp(rpc: NativeRpc, runId: string, config: RunConf
   const params = { cwd: config.workspace, model: config.model, approvalPolicy: config.approvalPolicy, sandbox: process.env.LUMA_DESKTOP === "1" ? "danger-full-access" : config.sandbox,
     config: { model_reasoning_effort: config.reasoningEffort } };
   const response = await rpc.request(config.sessionId ? "thread/resume" : "thread/start", { ...params, ...(config.sessionId ? { threadId: config.sessionId, excludeTurns: true, ...(resumePath ? { path: resumePath } : {}) } : {}) }, 60_000);
-  const threadId = response.thread.id;
+  threadId = response.thread?.id;
+  if (!threadId) throw new Error("Codex did not confirm the active thread.");
   emit({ type: "thread.started", thread_id: threadId });
-  await rpc.request("turn/start", { threadId, model: config.model, effort: config.reasoningEffort, input: codexInput(prompt, selections, images) }, 60_000);
+  const started = await rpc.request("turn/start", { threadId, model: config.model, effort: config.reasoningEffort, input: codexInput(prompt, selections, images) }, 60_000);
+  if (startupError) throw startupError;
+  turnId = started.turn?.id;
+  if (!turnId) throw new Error("Codex did not confirm the active turn.");
+  // Fast turns can emit notifications before the turn/start response arrives.
+  const early = pending.splice(0);
+  pendingBytes = 0;
+  for (const message of early) rpc.onMessage(message);
 }
