@@ -8,6 +8,7 @@ const { spawnSync, execFile } = require('node:child_process');
 const { normalizeCloudUrl, connectionHost, readSettings, writePrivateJson, canonicalFolder, readFolders, sandboxModes } = require('./config.cjs');
 const { RemoteDesktop } = require('./remote.cjs');
 const { openFileLink } = require('./file-links.cjs');
+const { AutomaticWake } = require('./awake.cjs');
 
 app.setName('Luma Desktop');
 if (process.env.LUMA_DESKTOP_USER_DATA) app.setPath('userData', path.resolve(process.env.LUMA_DESKTOP_USER_DATA));
@@ -41,6 +42,7 @@ let localPassword = '';
 let authPromise;
 let quitting = false;
 let displaySleepBlockerId = null;
+const automaticWake = new AutomaticWake({ powerSaveBlocker, readActivity: readLocalActivity });
 const allowedOrigins = new Set();
 const remoteSecret = randomBytes(32).toString('hex');
 const remote = new RemoteDesktop(path.join(userData, 'remote-pairing.json'), {
@@ -73,7 +75,25 @@ function trustedFrame(event) {
 }
 
 function publicState() {
-  return { mode: settings.mode, cloudUrl: settings.cloudUrl, folders: readFolders(foldersFile), engine: engineState, remote: remote.state(), keepScreenOn: isScreenKeptOn(), version: app.getVersion() };
+  return { mode: settings.mode, cloudUrl: settings.cloudUrl, folders: readFolders(foldersFile), engine: engineState, remote: remote.state(), keepScreenOn: isScreenKeptOn(), autoKeepAwake: automaticWake.isActive(), version: app.getVersion() };
+}
+
+async function readLocalActivity() {
+  const owner = engine;
+  if (!owner || engineState.status !== 'ready') throw new Error('Local engine activity is not ready.');
+  const auth = await ensureLocalAuth();
+  const read = async route => {
+    const response = await net.fetch(`${localOrigin}${route}`, {
+      headers: { Authorization: `Bearer ${auth.token}` }, redirect: 'error', signal: AbortSignal.timeout(4000),
+    });
+    if (response.status === 401 && engine === owner) localAuth = null;
+    const result = await response.json();
+    if (!response.ok || !result.ok) throw new Error('Cannot check local activity.');
+    return result.data;
+  };
+  const [health, tasks] = await Promise.all([read('/api/health'), read('/api/orchestrator/config')]);
+  if (engine !== owner || !Array.isArray(tasks.active)) throw new Error('Local engine activity changed.');
+  return { activeRuns: health.capacity?.activeRuns, activeTasks: tasks.active.length };
 }
 
 function isScreenKeptOn() {
@@ -217,6 +237,7 @@ async function startEngine() {
     if (fs.existsSync(logFile) && fs.statSync(logFile).size > 5 * 1024 * 1024) fs.renameSync(logFile, `${logFile}.previous`);
     engine = utilityProcess.fork(path.join(root, 'server/index.js'), [], { cwd: runtimeDir, env, stdio: 'pipe', serviceName: 'Luma Local Engine' });
     const startedEngine = engine;
+    automaticWake.start();
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => { startedEngine.kill(); reject(new Error('Local engine did not start within 45 seconds. See local-engine.log.')); }, 45_000);
       let output = '';
@@ -230,6 +251,7 @@ async function startEngine() {
       startedEngine.once('exit', code => {
         clearTimeout(timer);
         if (engine === startedEngine) {
+          automaticWake.stop();
           engine = null;
           localOrigin = '';
           localAuth = null;
@@ -401,6 +423,7 @@ else {
   app.on('window-all-closed', () => { /* Keep local sessions and remote access running until Quit. */ });
   app.on('activate', () => { if (!window) createWindow(); });
   app.on('before-quit', event => {
+    automaticWake.stop();
     setKeepScreenOn(false);
     remote.stop(true);
     if (!engine || quitting) return;

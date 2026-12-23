@@ -63,7 +63,7 @@ export function DesktopShell({ children }: { children: ReactNode }) {
           <button type="button" aria-pressed={isLocal} disabled={busy || isLocal} onClick={() => void perform(() => bridge.switchConnection("local"))}><Laptop size={15} />This Mac</button>
           <button type="button" aria-pressed={!isLocal} disabled={busy || !isLocal} onClick={() => state?.cloudUrl ? void perform(() => bridge.switchConnection("cloud", state.cloudUrl)) : setSettingsOpen(true)}><Cloud size={15} />Cloud</button>
         </div>
-        <span className="desktop-environment" title={isLocal ? "Sessions execute on this Mac" : state?.cloudUrl}>{isLocal ? (ready ? "Local engine ready" : state?.engine.status === "error" ? "Local engine stopped" : "Starting local engine…") : state?.cloudUrl || "Luma cloud"}</span>
+        <span className="desktop-environment" title={state?.autoKeepAwake ? "Keeping this Mac awake for local chats and tasks. The display can turn off." : isLocal ? "Sessions execute on this Mac" : state?.cloudUrl}>{isLocal ? (ready ? "Local engine ready" : state?.engine.status === "error" ? "Local engine stopped" : "Starting local engine…") : state?.cloudUrl || "Luma cloud"}{state?.autoKeepAwake ? " · Keeping Mac awake" : ""}</span>
         {isLocal ? <button type="button" className="desktop-control" disabled={busy || !ready} onClick={() => void perform(chooseFolder)}><FolderPlus size={15} />Add folder</button> : null}
         <button type="button" className="desktop-control desktop-keep-screen-on" aria-pressed={state?.keepScreenOn ?? false}
           disabled={busy || !state} title={state?.keepScreenOn ? "Allow the screen to sleep" : "Prevent idle display sleep while Luma Desktop is running"}
@@ -113,6 +113,7 @@ export function DesktopShell({ children }: { children: ReactNode }) {
             </ul>
           </section> : null}
           <p>Local sessions continue when you switch to Cloud or close the window. Quitting Luma stops the local engine. Your Mac must be awake for local work.</p>
+          <p>Luma automatically prevents idle sleep while local chats or tasks are running. The display can turn off. Keep the lid open for local work. Keep screen on controls display sleep separately.</p>
           {error ? <div className="desktop-error" role="alert">{error}</div> : null}
         </div>
       ) : null}

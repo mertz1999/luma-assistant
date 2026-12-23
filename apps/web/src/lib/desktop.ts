@@ -5,6 +5,7 @@ export type DesktopState = {
   cloudUrl: string;
   folders: string[];
   keepScreenOn: boolean;
+  autoKeepAwake?: boolean;
   engine: {
     status: "stopped" | "starting" | "ready" | "error";
     error: string | null;
