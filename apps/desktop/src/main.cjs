@@ -23,6 +23,11 @@ const codexHome = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
 const legacyClaudeHome = path.join(runtimeDir, 'claude');
 const claudeConfigOverride = process.env.CLAUDE_CONFIG_DIR;
 const claudeHome = claudeConfigOverride || path.join(os.homedir(), '.claude');
+// Finder launches may not inherit CLAUDE_CODE_OAUTH_TOKEN. Use the configured
+// local token file as a fallback without writing credentials into app settings.
+const claudeOauthTokenFile = path.join(userData, 'claude-oauth-token');
+const claudeOauthToken = process.env.CLAUDE_CODE_OAUTH_TOKEN
+  || (() => { try { return (fs.readFileSync(claudeOauthTokenFile, 'utf8').match(/sk-ant-oat[^\s'"]+/) || [''])[0]; } catch { return ''; } })();
 const cursorHome = path.join(runtimeDir, 'cursor');
 const temporaryDir = path.join(runtimeDir, 'tmp');
 let settings = readSettings(settingsFile);
@@ -196,6 +201,7 @@ async function startEngine() {
       HOME: os.homedir(), PATH: executablePath, LANG: process.env.LANG || 'en_US.UTF-8', SHELL: '/bin/zsh',
       TMPDIR: `${temporaryDir}/`, CODEX_HOME: codexHome, CURSOR_CONFIG_DIR: cursorHome, CURSOR_DATA_DIR: cursorData,
       ...(claudeConfigOverride ? { CLAUDE_CONFIG_DIR: claudeConfigOverride } : {}),
+      ...(claudeOauthToken ? { CLAUDE_CODE_OAUTH_TOKEN: claudeOauthToken } : {}),
       ...(sshAgentSocket ? { SSH_AUTH_SOCK: sshAgentSocket } : {}),
       LUMA_DESKTOP: '1', LUMA_DESKTOP_FOLDERS_FILE: foldersFile, LUMA_DESKTOP_REMOTE_SECRET: remoteSecret,
       LUMA_DESKTOP_SETTINGS_FILE: settingsFile,

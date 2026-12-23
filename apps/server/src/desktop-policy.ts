@@ -176,6 +176,8 @@ export function desktopRunnerEnvironment(runner: RunRunner = "codex", sandbox: S
     env.LOGNAME = username;
     // Claude Code defaults to /tmp on macOS even when TMPDIR is set.
     env.CLAUDE_CODE_TMPDIR = env.TMPDIR || os.tmpdir();
+    // Pass the configured token only to Claude, keeping it out of other runners.
+    if (process.env.CLAUDE_CODE_OAUTH_TOKEN) env.CLAUDE_CODE_OAUTH_TOKEN = process.env.CLAUDE_CODE_OAUTH_TOKEN;
   }
   if (runner === "cursor") {
     env.HOME = runnerProfile(runner);

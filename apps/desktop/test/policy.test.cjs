@@ -58,6 +58,22 @@ test('agent and terminal environments exclude backend authentication secrets', (
   for (const key of ['PASSWORD', 'JWT_SECRET', 'LUMA_DESKTOP_FOLDERS_FILE']) assert.equal(env[key], undefined);
 });
 
+test('a configured Claude token is passed only to the Claude runner', () => {
+  const previous = process.env.CLAUDE_CODE_OAUTH_TOKEN;
+  process.env.CLAUDE_CODE_OAUTH_TOKEN = 'synthetic-claude-test-token';
+  try {
+    assert.equal(policy.desktopRunnerEnvironment('claude').CLAUDE_CODE_OAUTH_TOKEN, 'synthetic-claude-test-token');
+    for (const runner of ['codex', 'cursor']) {
+      assert.equal(policy.desktopRunnerEnvironment(runner).CLAUDE_CODE_OAUTH_TOKEN, undefined);
+    }
+    assert.equal(policy.desktopRunnerEnvironment('claude').PASSWORD, undefined);
+    assert.equal(policy.desktopRunnerEnvironment('claude').JWT_SECRET, undefined);
+  } finally {
+    if (previous === undefined) delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
+    else process.env.CLAUDE_CODE_OAUTH_TOKEN = previous;
+  }
+});
+
 test('the local default sandbox follows saved preferences and falls back on invalid data', () => {
   const file = path.join(temporary, 'settings.json');
   process.env.LUMA_DESKTOP_SETTINGS_FILE = file;
