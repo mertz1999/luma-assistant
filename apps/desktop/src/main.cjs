@@ -91,9 +91,9 @@ async function readLocalActivity() {
     if (!response.ok || !result.ok) throw new Error('Cannot check local activity.');
     return result.data;
   };
-  const [health, tasks] = await Promise.all([read('/api/health'), read('/api/orchestrator/config')]);
-  if (engine !== owner || !Array.isArray(tasks.active)) throw new Error('Local engine activity changed.');
-  return { activeRuns: health.capacity?.activeRuns, activeTasks: tasks.active.length };
+  const health = await read('/api/health');
+  if (engine !== owner) throw new Error('Local engine activity changed.');
+  return { activeRuns: health.capacity?.activeRuns };
 }
 
 function isScreenKeptOn() {

@@ -2,21 +2,6 @@ import type { SessionListItem } from "@luma/shared";
 
 const compare = (a: Pick<SessionListItem, "updatedAt" | "id">, b: Pick<SessionListItem, "updatedAt" | "id">) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id);
 
-/** Collapse retries before slicing pages. All executions remain available in Tasks. */
-export function latestTaskSessions(items: SessionListItem[]): SessionListItem[] {
-  const newest = new Map<string, SessionListItem>();
-  const manual: SessionListItem[] = [];
-  for (const item of items) {
-    if (!item.taskId) { manual.push(item); continue; }
-    const key = JSON.stringify([item.projectId, item.taskId]);
-    const current = newest.get(key);
-    const at = item.taskExecutionAt ?? item.updatedAt;
-    const previousAt = current ? current.taskExecutionAt ?? current.updatedAt : -Infinity;
-    if (!current || at > previousAt || (at === previousAt && compare(item, current) < 0)) newest.set(key, item);
-  }
-  return [...manual, ...newest.values()].sort(compare);
-}
-
 export function sessionPage(items: SessionListItem[], limit = 10, cursor: string | null = null) {
   let after: { updatedAt: number; id: string } | null = null;
   if (cursor) {

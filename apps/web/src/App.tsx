@@ -29,7 +29,6 @@ import {
   Laptop,
   Lock,
   Layers,
-  ListChecks,
   ListFilter,
   LogOut,
   LoaderCircle,
@@ -187,9 +186,6 @@ type SessionCard = {
   workspace: string;
   historyOnly: boolean;
   scheduled: boolean;
-  fromTask?: boolean;
-  taskId?: string;
-  taskExecutionAt?: number;
 };
 
 type PlanSessionState = "idle" | "armed" | "active";
@@ -720,9 +716,6 @@ function buildSessionCards(items: SessionListItem[]): SessionCard[] {
     workspace: item.workspace,
     historyOnly: item.historyOnly,
     scheduled: Boolean(item.scheduled),
-    fromTask: Boolean(item.fromTask),
-    taskId: item.taskId,
-    taskExecutionAt: item.taskExecutionAt,
   }));
 }
 
@@ -1392,9 +1385,6 @@ function readSessionListItem(input: unknown): SessionListItem | null {
         messageCount: input.messageCount,
         historyOnly: input.historyOnly,
         scheduled: typeof input.scheduled === "boolean" ? input.scheduled : undefined,
-        fromTask: typeof input.fromTask === "boolean" ? input.fromTask : undefined,
-        taskId: typeof input.taskId === "string" ? input.taskId : undefined,
-        taskExecutionAt: typeof input.taskExecutionAt === "number" ? input.taskExecutionAt : undefined,
         projectId: typeof input.projectId === "string" ? input.projectId : null,
       }
     : null;
@@ -2074,7 +2064,7 @@ export function App(): JSX.Element {
       const nested = document.querySelectorAll('[role="dialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]');
       if ([...nested].some(node => node.getClientRects().length > 0)) return;
       event.preventDefault(); event.stopPropagation();
-      window.parent.postMessage({ type: "luma:close-task-session" }, window.location.origin);
+      window.parent.postMessage({ type: "luma:close-session-popup" }, window.location.origin);
     };
     window.addEventListener("keydown", close, true);
     return () => window.removeEventListener("keydown", close, true);
@@ -2837,15 +2827,7 @@ export function App(): JSX.Element {
     const visibleSessions = showAllHistory
       ? allSessions
       : allSessions.filter((session) => !session.scheduled);
-    const latestTasks = new Map<string, SessionCard>();
-    for (const session of visibleSessions) {
-      if (!session.taskId) continue;
-      const key = JSON.stringify([session.projectId, session.taskId]);
-      const previous = latestTasks.get(key);
-      if (!previous || (session.taskExecutionAt ?? session.updatedAt) > (previous.taskExecutionAt ?? previous.updatedAt)) latestTasks.set(key, session);
-    }
-    const compact = visibleSessions.filter(session => !session.taskId || latestTasks.get(JSON.stringify([session.projectId, session.taskId])) === session);
-    return statusFilter === "all" ? compact : compact.filter(session => session.status === statusFilter);
+    return statusFilter === "all" ? visibleSessions : visibleSessions.filter(session => session.status === statusFilter);
   }, [allSessions, showAllHistory, statusFilter]);
 
   const selectedSession = useMemo(
@@ -3348,7 +3330,7 @@ export function App(): JSX.Element {
     setLoadingMoreProjects(prev => ({ ...prev, [projectId]: true }));
     try {
       const includeHistory = showAllHistoryRef.current;
-      const payload = await getSessionList(runListPageSize, cursor, includeHistory, { projectId, latestTaskSessions: true });
+      const payload = await getSessionList(runListPageSize, cursor, includeHistory, { projectId });
       if (includeHistory !== showAllHistoryRef.current) return;
       loadedProjectPages.current.add(projectId);
       setRunItems(prev => normalizeSessionItems([...prev, ...payload.items]));
@@ -4917,9 +4899,6 @@ export function App(): JSX.Element {
             <Button size="sm" variant="ghost" onClick={() => setMobileThreadsOpen(true)}>
               <PanelLeft className="mr-1.5 h-4 w-4" /> Chats
             </Button>
-            <Button size="sm" variant="ghost" onClick={() => { window.location.hash = "#/tasks"; }} title="Open the Task System">
-              <ListChecks className="mr-1.5 h-4 w-4" /> Tasks
-            </Button>
           </div>
           <div className="flex min-w-0 flex-1 flex-col items-center">
             <div className="max-w-full truncate text-center text-sm font-semibold leading-4" title={remoteWorkspaceOpen ? remoteTitle : mobileHeaderTitle} dir="auto">
@@ -5471,7 +5450,6 @@ function SidebarSessionRows({
         status: session.status,
         running: session.status === "running" && !session.historyOnly,
         needsReview: needsSessionReview(session, sessionReviews),
-        fromTask: session.fromTask,
         readOnly: session.historyOnly,
       }))}
       selectedSessionId={selectedSessionId}
@@ -5604,9 +5582,6 @@ function SessionsPanel({
           </button>
           <button type="button" className={sessionActionClass} onClick={() => setPanel({ tab: "create", projectId: null })} aria-label="New project" title="New project">
             <FolderPlus className="h-4 w-4" aria-hidden="true" />
-          </button>
-          <button type="button" className={sessionActionClass} onClick={() => { window.location.hash = "#/tasks"; }} aria-label="Task System" title="Task System">
-            <ListChecks className="h-4 w-4" aria-hidden="true" />
           </button>
           <label
             className={cn(sessionActionClass, "relative focus-within:ring-2 focus-within:ring-brand", sessionFilterValue !== "all" && "bg-brand-soft text-brand")}

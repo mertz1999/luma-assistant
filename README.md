@@ -14,25 +14,6 @@ Luma Assistant connects to Codex and Claude Code on your machine or server and g
 
 It keeps the core coding-agent workflow available in the app: runner selection, model and thinking controls, plan mode, MCP tools, workspace instructions such as `AGENTS.md`, agents, skills, terminal access, voice input, inline tool output, and session history.
 
-## Autonomous Task System
-
-Luma can define complete task specifications, assign them to projects, set priorities and
-schedules, and let Claude Code and Codex execute and manage them autonomously — updating task
-status, documenting technical changes and decisions, reporting blockers and tests with evidence,
-recording deployments, and requesting human review. Luma owns orchestration, synchronization,
-security, scheduling, resource allocation and visibility — no external task service required.
-
-Open it at **`#/tasks`**. See [`docs/luma-task-system/`](docs/luma-task-system/) —
-[User Guide](docs/luma-task-system/USER_GUIDE.md),
-[Architecture](docs/luma-task-system/ARCHITECTURE.md),
-[Database](docs/luma-task-system/DATABASE.md),
-[API](docs/luma-task-system/API.md),
-[MCP](docs/luma-task-system/MCP.md),
-[Skills](docs/luma-task-system/SKILLS.md),
-[Synchronization](docs/luma-task-system/SYNCHRONIZATION.md),
-[Security](docs/luma-task-system/SECURITY.md),
-[Deployment](docs/luma-task-system/DEPLOYMENT.md).
-
 ## Features
 
 ### Assistant Workspace
@@ -68,22 +49,16 @@ Open it at **`#/tasks`**. See [`docs/luma-task-system/`](docs/luma-task-system/)
 
 - `Telegram MCP (luma-tel)`: send Markdown or plain-text messages and generated files to Telegram chats/topics, and retrieve the latest user-uploaded document. A self-hosted Telegram Bot API endpoint can be used for downloads above Telegram's hosted 20 MB limit.
 - `Image render MCP (luma-images)`: publish validated PNG, JPEG, WebP, or GIF files from local paths or public HTTP(S) URLs into the active chat. Images use size, height, content-type, and private-network guardrails, then lazy-load on demand.
-- `Cross-runner MCP setup`: development and deployment commands register supported local MCP services for Codex and Claude Code; the Tasks MCP is registered when enabled.
+- `Cross-runner MCP setup`: development and deployment commands register supported local MCP services for Codex and Claude Code.
 
 
-- `Projects and access`: create color-coded projects, control per-project user access, archive or delete projects, filter task views by project, and reorder mobile project chips.
-- `Complete task records`: manage title, description, to-do/in-progress/completed status, priority, assignee, project, labels, due date and optional time, deadline flag, checklist items, comments, and activity history.
-- `Focused views`: work from All Tasks, Today, Upcoming, Completed, Admin, or Settings; admins can filter team work by user or show only their own tasks.
-- `Task organization`: use manual ordering or priority-and-due-date sorting, move tasks up or down, and use card actions to complete, reopen, move to today/tomorrow/another date, remove a date, edit, or delete work.
-- `Users and timezones`: let admins add users, change roles, deactivate or reactivate accounts, and reset passwords, while each user controls their own IANA timezone for due-date and Today calculations.
-- `Reports and automation`: generate a Telegram-ready plain-text Today report through the HTTP API or Tasks MCP for manual use and scheduled agents.
 
 ### Persistence, Deployment, and Operations
 
 - `Durable history`: store chat messages in SQLite with indexed page seeks, migrate older JSONL message logs automatically, keep run events in append-only JSONL files, and maintain a small session index for fast startup and chat opening.
 - `Long-running server safeguards`: cap hot in-memory sessions and active-run event buffers, limit concurrent runs, auto-archive old finished runs, and suppress benign Codex warnings that should not fail a run.
 - `Authentication`: protect the assistant with password login, sessions that expire after 48 hours of inactivity, and sign-out.
-- `Safe migrations`: run idempotent persistence migrations during deployment and write backups before changing existing task-manager data.
+- `Safe migrations`: run idempotent persistence migrations during deployment and write backups before changing persisted app data.
 - `Production tooling`: build and run all services with npm workspaces and Make targets, manage processes with PM2, and use the included Nginx HTTPS/SSE reverse-proxy example.
 - `Public landing site`: build and deploy the independent React/Vite landing page to GitHub Pages without exposing private runtime conversations.
 
@@ -226,7 +201,7 @@ Luma Assistant includes Cursor Agent as a third runner by spawning the Cursor CL
 
 Auth uses `CURSOR_API_KEY` (or a prior `cursor agent login` on the host). Models are loaded from `cursor agent --list-models` when available (`GET /api/cursor/models`). Effort is encoded as a model bracket (for example `claude-opus-4-6[effort=high]`) when the selected model supports it. Plan mode maps to `--plan`; Cursor also has an Ask toggle that maps to `--mode ask`.
 
-MCP servers for Luma telegram/images/(optional tasks) are written into `~/.cursor/mcp.json` by `make ensure-cursor-mcp`. Selected skills/agents are still injected into the prompt; Luma also discovers `~/.cursor/skills-cursor` when present.
+MCP servers for Luma telegram/images are written into `~/.cursor/mcp.json` by `make ensure-cursor-mcp`. Selected skills/agents are still injected into the prompt; Luma also discovers `~/.cursor/skills-cursor` when present.
 
 More implementation notes are in:
 
@@ -250,7 +225,6 @@ The main web app now uses a Claude Code-inspired layout while keeping Luma-speci
 
 ## Deployment Migrations
 
-`make deploy-start` runs `npm run migrate` after building and before PM2 starts the production processes. The migration runner currently normalizes JSON persistence under `data/`, including task-manager users, projects, tasks, deadlines, sort order, and timezone fields.
 
 You can run migrations manually with:
 
@@ -544,16 +518,7 @@ Native runner notifications yield to HTTP I/O in short batches. Adjacent text de
 
 ### Project session sidebar
 
-Each project and Recents initially loads the latest ten sessions. **Show more** loads the next ten independently for that group, using a stable cursor. Task retries are collapsed to the latest execution before pagination; full execution history remains in Tasks. Right-click a session (or use its options button on touch devices) to rename or delete it. Custom names persist across messages and restarts. Deletion requires confirmation and running sessions cannot be deleted from the menu.
+Each project and Recents initially loads the latest ten sessions. **Show more** loads the next ten independently for that group using a stable cursor. Right-click a session (or use its options button on touch devices) to rename or delete it. Custom names persist across messages and restarts. Deletion requires confirmation, and running sessions cannot be deleted from the menu.
+
 
 For a locally built release, `node scripts/deploy-safe.cjs --prebuilt` verifies the compiled memory guard and web artifacts and applies the same active-chat protection as `make deploy-start`, without compiling on the pod. Add `--release /path/to/release.tgz` to install a trusted release archive inside the idle admission lease; web assets switch only after the backend passes health checks.
-
-The Task System opens directly on **Tasks → Kanban** with **ALL — All projects** selected. Its four stages are **To do**, **Working**, **Needs you**, and **Done**. Queueing, testing and deployment appear as descriptive labels; the engine's detailed statuses and immutable history remain intact. Required review or an unfinished/failed required deployment cannot appear as Done. Archived and cancelled tasks have a separate filter. The board reflows on narrow screens instead of scrolling through sixteen columns.
-
-Task details offer **Start**, **Open session**, **Review result**, **Retry**, **Continue**, or **Run again** according to the current task. Reviewing a result supports approval or specific requested changes; approval finishes eligible tasks, while tasks requiring deployment still need release verification. Run again checks the active execution before resetting anything. **More actions → Queue next run** preserves the current worker; another attempt waits until that worker finishes. Advanced execution, logs and sync screens remain accessible under **Advanced**. Task actions remain scoped to their owning project, and loading follows all API pages.
-
-Each new task session receives extra instructions first, then the frozen user specification and acceptance criteria, followed by explicit lifecycle guidance for Working, Needs you and Done. Requested changes are included on continuation. Assigned executions read their own frozen snapshot even if the task is subsequently edited. A session that exits without a final task outcome is surfaced in Needs you, never automatically marked Done. The guarded deployment process still defers while any chat is active and verifies the compiled memory guard before release.
-
-A human can return a task to **READY** from any status to run it again, including completed, cancelled or archived tasks. This resets progress, clears the blocker/cancellation/archive flags and requires fresh review, while preserving specifications, execution history and deployment records. Existing executions keep running; their lease prevents a second execution of the same task until they finish.
-
-Task details show the current state, progress, latest update and task instructions first. Status changes, execution settings and full activity history remain available in expandable sections. **Open session** opens the latest execution's conversation in a popup over the board, with the normal chat controls for replies and attachments. Closing it returns to the same task; session links also resolve conversations outside the sidebar's first page. Tasks without executions explain when their first session becomes available.

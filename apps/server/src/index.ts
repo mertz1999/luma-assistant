@@ -1,24 +1,11 @@
-import { latestTaskSessions, sessionPage, projectSessionPages } from "./session-list.js";
+import { sessionPage, projectSessionPages } from "./session-list.js";
 import fs from "node:fs";
 import { RunCapacity } from "./run-capacity.js";
 import { readEventTail, boundedEvents, writeBoundedStream } from "./memory-bounds.js";
 import { ProjectStore, ProjectError } from "./project-store.js";
 import { createProjectRouter, projectApiError } from "./project-api.js";
-import { TaskStore } from "./task-store.js";
-import { createTaskRouter } from "./task-api.js";
-import { TaskRuntime } from "./task-runtime.js";
-import { codexTasksArgs, claudeTasksConfig, ensureCursorTasksConfig } from "./runner-tasks.js";
-import { OrchestratorStore } from "./orchestrator-store.js";
-import { TaskOrchestrator } from "./orchestrator.js";
-import { buildTaskPrompt } from "./task-prompt.js";
-import { KnowledgeStore } from "./knowledge-store.js";
-import { createKnowledgeRouter } from "./knowledge-api.js";
-import { NotificationStore, Notifier } from "./notification-store.js";
-import { WorktreeManager } from "./worktree.js";
-import { SyncStore } from "./sync-store.js";
-import { createSyncRouter } from "./sync-api.js";
-import type { Notification, SyncEntityType } from "@luma/shared";
 import { MemoryRuntime } from "./memory-runtime.js";
+import { removeRetiredTaskServer } from "./retired-mcp.js";
 import { codexMemoryArgs, claudeMemoryConfig, ensureCursorMemoryConfig, scopedRunnerEnvironment } from "./runner-memory.js";
 import { desktopMode, desktopWorkspaces, assertDesktopWorkspace, assertDesktopFile, desktopCommand, desktopDefaultSandbox, desktopProbeCommand, desktopRunnerEnvironment, inside } from "./desktop-policy.js";
 import path from "node:path";
@@ -100,11 +87,12 @@ import {
   type TerminalSessionSnapshot,
   type TokenUsageSummary,
   type WorkspaceOption,
-  taskReadOnlyTools,
 } from "@luma/shared";
 
 const rootDir = path.resolve(process.env.LUMA_ROOT_DIR || process.env.INIT_CWD || process.cwd());
 if (!desktopMode) dotenv.config({ path: path.resolve(rootDir, ".env") });
+delete process.env.LUMA_TASKS_TOKEN;
+delete process.env.LUMA_TASKS_URL;
 const dataDir = path.resolve(process.env.LUMA_DATA_DIR || path.join(rootDir, "data"));
 // Safety net: never let this app's Claude fall back to the personal ~/.claude profile.
 // If no isolated profile was configured (via .env or the desktop launcher), default to
@@ -115,19 +103,9 @@ if (!process.env.CLAUDE_CONFIG_DIR) process.env.CLAUDE_CONFIG_DIR = path.join(da
 try { fs.mkdirSync(process.env.CLAUDE_CONFIG_DIR, { recursive: true }); } catch { /* best effort; downstream handles a missing profile */ }
 const require = createRequire(import.meta.url);
 const projectStore = new ProjectStore(path.join(dataDir, "projects.sqlite"));
-const taskStore = new TaskStore(projectStore.db);
-const knowledgeStore = new KnowledgeStore(projectStore.db);
-const notificationStore = new NotificationStore(projectStore.db);
-const syncStore = new SyncStore(projectStore.db);
-const SYNC_DEVICE_ID = process.env.LUMA_DEVICE_ID || os.hostname();
-syncStore.registerDevice({ id: SYNC_DEVICE_ID, name: SYNC_DEVICE_ID, kind: desktopMode ? "desktop" : "cloud" });
-// Capture a local domain change into the sync change-log as a snapshot (best effort; never
-// blocks the primary write). Machine paths / tokens are not part of these snapshots.
-const emitSync = (entityType: SyncEntityType, projectId: string | null, entityId: string, revision: number, payload: Record<string, unknown> | null, deleted = false): void => {
-  try { syncStore.recordChange(entityType, entityId, projectId, revision, payload, SYNC_DEVICE_ID, { deleted }); } catch (error) { console.error("[sync] emit failed", error); }
-};
 const memoryRuntime = new MemoryRuntime(projectStore);
-const taskRuntime = new TaskRuntime(projectStore, taskStore, knowledgeStore);
+try { removeRetiredTaskServer(path.join(process.env.CURSOR_CONFIG_DIR || path.join(os.homedir(), ".cursor"), "mcp.json")); }
+catch { console.warn("[migration] Could not clean retired Cursor configuration; it was left unchanged."); }
 const RUNNER_MCP_DIR = path.join(dataDir, "private-mcp");
 
 const APP_STATE_PATH = path.resolve(dataDir, "ui-state.json");
@@ -1812,7 +1790,7 @@ class RunManager extends EventEmitter {
     const sessionRuns = this.getSessionRuns(sessionId);
     if (sessionRuns.length === 0) return null;
     if (this.hasActiveRunInSession(sessionId)) {
-      throw new Error("Cannot archive a session with a running task");
+      throw new Error("Cannot archive a running session");
     }
 
     const archivedAt = Date.now();
@@ -1913,10 +1891,9 @@ class RunManager extends EventEmitter {
     };
 
     if (binding.projectId) {
-      if (!memoryRuntime.url || !taskRuntime.url) throw new ProjectError("Project services are starting. Retry this message.", 503);
+      if (!memoryRuntime.url) throw new ProjectError("Project services are starting. Retry this message.", 503);
       const writable = !effectiveConfig.planMode && !effectiveConfig.askMode;
       memoryRuntime.issue({ runId, sessionId: binding.id, projectId: binding.projectId, writable });
-      taskRuntime.issue({ runId, sessionId: binding.id, projectId: binding.projectId, writable, taskId: effectiveConfig.taskId ?? null, executionId: effectiveConfig.executionId ?? null });
     }
     this.runs.set(runId, record);
     runCapacity.reserveStart();
@@ -1934,9 +1911,9 @@ class RunManager extends EventEmitter {
     }
 
     const args = ["app-server"];
-    if (binding.projectId) args.push(...codexMemoryArgs(memoryRuntime.url), ...codexTasksArgs(taskRuntime.url));
+    if (binding.projectId) args.push(...codexMemoryArgs(memoryRuntime.url));
     const command = desktopCommand(this.codexPath, args, effectiveConfig.workspace, effectiveConfig.sandbox);
-    const rpc = new NativeRpc({ ...command, cwd: effectiveConfig.workspace, env: scopedRunnerEnvironment(desktopRunnerEnvironment("codex", effectiveConfig.sandbox), { ...memoryRuntime.environment(runId), ...taskRuntime.environment(runId) }) });
+    const rpc = new NativeRpc({ ...command, cwd: effectiveConfig.workspace, env: scopedRunnerEnvironment(desktopRunnerEnvironment("codex", effectiveConfig.sandbox), memoryRuntime.environment(runId)) });
     const child = rpc.child;
     this.activeRuns.set(runId, { runner: "codex", process: child, stdoutBuffer: "", stopRequested: false, commands: desktopMode ? new CodexCommandLoop() : undefined });
     this.updateRun(runId, { status: "running" });
@@ -1960,7 +1937,6 @@ class RunManager extends EventEmitter {
     return record;
     } catch (error) {
       memoryRuntime.revokeRun(runId);
-      taskRuntime.revokeRun(runId);
       fs.rmSync(path.join(RUNNER_MCP_DIR, `${runId}.json`), { force: true });
       if (!this.activeRuns.has(runId)) this.runs.delete(runId);
       throw error;
@@ -2002,7 +1978,7 @@ class RunManager extends EventEmitter {
       return;
     }
 
-    if (effectiveConfig.projectId) { ensureCursorMemoryConfig(); ensureCursorTasksConfig(); }
+    if (effectiveConfig.projectId) { ensureCursorMemoryConfig(); }
     const modelArg = resolveCursorModelArg(effectiveConfig.model, effectiveConfig.reasoningEffort, getCursorModels());
     const argsAfterAgent = [
       "-p",
@@ -2041,7 +2017,7 @@ class RunManager extends EventEmitter {
     const child = spawn(command.executable, command.args, {
       cwd: effectiveConfig.workspace,
       stdio: ["ignore", "pipe", "pipe"],
-      env: scopedRunnerEnvironment(buildCursorEnvironment(effectiveConfig.sandbox), { ...memoryRuntime.environment(runId), ...taskRuntime.environment(runId) }),
+      env: scopedRunnerEnvironment(buildCursorEnvironment(effectiveConfig.sandbox), memoryRuntime.environment(runId)),
     });
 
     if (!child.stdout || !child.stderr) {
@@ -2362,7 +2338,7 @@ class RunManager extends EventEmitter {
     if (apps.length) prompt += `\nUse these connected apps for this request: ${apps.map(s => s.name).join(", ")}.`;
     const effort = resolveClaudeCliEffort(effectiveConfig.reasoningEffort);
     const supportsEffort = claudeCliSupportsEffort(executable);
-    const env = scopedRunnerEnvironment(buildClaudeEnvironment(effectiveConfig.sandbox), { ...memoryRuntime.environment(runId), ...taskRuntime.environment(runId) });
+    const env = scopedRunnerEnvironment(buildClaudeEnvironment(effectiveConfig.sandbox), memoryRuntime.environment(runId));
     const permissionMode = effectiveConfig.planMode ? "dontAsk" : "bypassPermissions";
     const args = [
       "-p", "--input-format", "stream-json", "--permission-prompt-tool", "stdio",
@@ -2389,10 +2365,6 @@ class RunManager extends EventEmitter {
       ? claudeMemoryConfig(RUNNER_MCP_DIR, runId, memoryRuntime.url, memoryRuntime.environment(runId).LUMA_MEMORY_TOKEN!)
       : undefined;
     if (memoryConfigFile) args.push("--mcp-config", memoryConfigFile);
-    const tasksConfigFile = effectiveConfig.projectId
-      ? claudeTasksConfig(RUNNER_MCP_DIR, runId, taskRuntime.url, taskRuntime.environment(runId).LUMA_TASKS_TOKEN!)
-      : undefined;
-    if (tasksConfigFile) args.push("--mcp-config", tasksConfigFile);
     if (supportsEffort) {
       args.push("--effort", effort);
     } else {
@@ -2400,7 +2372,7 @@ class RunManager extends EventEmitter {
     }
 
     if (effectiveConfig.planMode) {
-      args.push("--allowedTools", [...CLAUDE_PLAN_ALLOWED_TOOLS, ...(effectiveConfig.projectId ? ["mcp__luma-memory__memory_search", "mcp__luma-memory__memory_get", "mcp__luma-memory__memory_history", ...taskReadOnlyTools.map(name => `mcp__luma-tasks__${name}`)] : [])].join(","));
+      args.push("--allowedTools", [...CLAUDE_PLAN_ALLOWED_TOOLS, ...(effectiveConfig.projectId ? ["mcp__luma-memory__memory_search", "mcp__luma-memory__memory_get", "mcp__luma-memory__memory_history"] : [])].join(","));
       args.push("--disallowedTools", CLAUDE_PLAN_DISALLOWED_TOOLS.join(","));
     }
 
@@ -5733,36 +5705,10 @@ function markScheduledSessionListItems(items: SessionListItem[]): SessionListIte
   });
 }
 
-// Mark sessions that were created by the autonomous task orchestrator (runs carrying a taskId),
-// so the UI can badge them. Uses in-memory runs only.
-function markTaskSessionListItems(items: SessionListItem[]): SessionListItem[] {
-  const byRun = new Map<string, { taskId: string; taskExecutionAt: number }>();
-  const bySession = new Map<string, { taskId: string; taskExecutionAt: number }>();
-  const attach = (runId: string | null, sessionId: string | null, taskId: string, at: number) => {
-    const meta = { taskId, taskExecutionAt: at };
-    if (runId) byRun.set(runId, meta);
-    for (const alias of [runId, sessionId]) {
-      if (!alias) continue;
-      const id = projectStore.session(alias)?.id || alias;
-      if ((bySession.get(id)?.taskExecutionAt ?? -Infinity) <= at) bySession.set(id, meta);
-    }
-  };
-  // Scalar execution metadata keeps retries identifiable after run archival/restart.
-  const executions = projectStore.db.prepare("SELECT run_id, session_id, task_id, created_at FROM task_executions WHERE run_id IS NOT NULL").all() as { run_id: string; session_id: string | null; task_id: string; created_at: number }[];
-  for (const row of executions) attach(row.run_id, row.session_id, row.task_id, row.created_at);
-  for (const run of runManager.getRuns(false)) {
-    if (run.config?.taskId) attach(run.id, run.config.memorySessionId || run.sessionId, run.config.taskId, run.createdAt);
-  }
-  return items.map(item => {
-    const meta = bySession.get(item.id) || (item.latestRunId ? byRun.get(item.latestRunId) : undefined);
-    return meta ? { ...item, ...meta, fromTask: true } : item;
-  });
-}
-
 function readSessionListItems(includeHistory: boolean): SessionListItem[] {
   // Read path must stay O(index): never reconcile/scan runs or message jsonl here.
   // Index freshness comes from write-time updates + startup/repair reconcile.
-  const localItems = markTaskSessionListItems(markScheduledSessionListItems(messageStore.listLocalSessions())).map(item => ({ ...item, projectId: projectStore.projectForSession(item.id) }));
+  const localItems = markScheduledSessionListItems(messageStore.listLocalSessions()).map(item => ({ ...item, projectId: projectStore.projectForSession(item.id) }));
   if (!includeHistory) return localItems;
 
   const localIds = new Set(localItems.map((item) => item.id));
@@ -5770,7 +5716,7 @@ function readSessionListItems(includeHistory: boolean): SessionListItem[] {
     .filter((entry) => !localIds.has(entry.id))
     .map((entry) => ({ ...buildHistorySessionListItem(entry), projectId: projectStore.projectForSession(entry.id) }));
 
-  return markTaskSessionListItems(markScheduledSessionListItems([...localItems, ...historyItems])).sort((a, b) => b.updatedAt - a.updatedAt);
+  return markScheduledSessionListItems([...localItems, ...historyItems]).sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
 function repairSessionIndexFromRuns(): { sessionCount: number; durationMs: number } {
@@ -7361,7 +7307,6 @@ app.post("/api/auth/login", (req, res) => {
 });
 
 app.all("/api/mcp/memory", (req, res) => { void memoryRuntime.handle(req, res); });
-app.all("/api/mcp/tasks", (req, res) => { void taskRuntime.handle(req, res); });
 if (remoteRelay) app.use("/api/remote/device", remoteRelay.pairing);
 app.use(requireAuth);
 if (remoteRelay) app.use("/api/remote", remoteRelay.devices);
@@ -7422,91 +7367,13 @@ const runManager = new RunManager(CODEX_PATH);
 const persisted = loadPersistedRuns();
 runManager.loadPersisted(persisted.runs, persisted.approvals);
 
-// --- Autonomous task orchestrator (Phase 4) -------------------------------------------------
-const orchestratorStore = new OrchestratorStore(projectStore.db);
-taskRuntime.executions = orchestratorStore;
-const worktreeManager = new WorktreeManager(path.join(dataDir, "worktrees"));
-const DEFAULT_RUNNER_MODEL: Record<string, string> = { claude: DEFAULT_CLAUDE_MODEL, codex: DEFAULT_CODEX_MODEL, cursor: DEFAULT_CURSOR_MODEL };
-const taskOrchestrator = new TaskOrchestrator({
-  projects: projectStore, tasks: taskStore, store: orchestratorStore,
-  deviceId: process.env.LUMA_DEVICE_ID || os.hostname(),
-  defaultEnvironment: desktopMode ? "desktop" : "cloud",
-  log: message => console.log(`[orchestrator] ${message}`),
-  runner: {
-    hasCapacity: () => runManager.hasCapacity(),
-    stopRun: runId => { try { runManager.stopRun(runId, "Stopped by orchestrator."); } catch { /* best effort */ } },
-    startRun: ({ execution, task, snapshot }) => {
-      const repo = task.repositoryId ? projectStore.getRepository(task.projectId, task.repositoryId) : null;
-      const repoPath = repo ? (execution.environment === "desktop" ? repo.desktopPath : repo.cloudPath) : "";
-      // Parallel runs on the same repo get an isolated git worktree + branch so no two workers
-      // ever modify the same working directory. Falls back to the raw path for non-git workspaces.
-      let workspace = repoPath || defaultWorkspace;
-      if (repoPath && worktreeManager.isGitRepo(repoPath)) {
-        const branch = task.gitBranch || WorktreeManager.branchName(task.seq, execution.id);
-        const wt = worktreeManager.create(repoPath, branch, execution.id);
-        workspace = wt.path;
-        orchestratorStore.update(execution.id, { branch, worktree_path: wt.path });
-      }
-      const feedback = task.reviewStatus === "CHANGES_REQUESTED"
-        ? taskStore.statusHistory(task.projectId, task.id).find(event => event.kind === "review_decision" && event.reviewStatus === "CHANGES_REQUESTED")?.note || ""
-        : "";
-      const prompt = buildTaskPrompt(task, snapshot, feedback);
-      // Run exactly like a normal Luma session in this environment: use the app's default sandbox
-      // (e.g. danger-full-access in cloud) so the luma-tasks MCP + shell work. A conservative
-      // sandbox breaks MCP tool calls (approval/bwrap). Overridable per-run via the config.
-      const cfg = orchestratorStore.getConfig();
-      const run = runManager.startRun({
-        projectId: task.projectId, taskId: task.id, executionId: execution.id,
-        runner: execution.runner, workspace, prompt,
-        model: task.model || DEFAULT_RUNNER_MODEL[execution.runner] || DEFAULT_CLAUDE_MODEL,
-        reasoningEffort: (task.reasoningEffort || "high") as RunConfig["reasoningEffort"],
-        sandbox: cfg.autonomousSandbox === "workspace-write" ? DEFAULT_SANDBOX : cfg.autonomousSandbox,
-        approvalPolicy: cfg.autonomousApprovalPolicy, planMode: false, askMode: false,
-        attachments: [], skills: [], agents: [],
-      });
-      return { runId: run.id, sessionId: run.sessionId };
-    },
-  },
-});
-taskOrchestrator.recover();
 const sseClients = new Set<express.Response>();
 projectStore.onChange = change => {
   broadcastSse({ kind: change.kind, at: Date.now(), payload: { ...change } });
-  try {
-    if (change.kind === "project.updated" && change.projectId && !change.sessionId) { const p = projectStore.getProject(change.projectId); emitSync("project", p.id, p.id, p.revision, { name: p.name, description: p.description, instructions: p.instructions, architecture: p.architecture, infrastructure: p.infrastructure, defaultBranch: p.defaultBranch }); }
-    else if (change.kind === "repository.updated" && change.projectId && change.repositoryId) { const r = projectStore.getRepository(change.projectId, change.repositoryId); emitSync("repository", r.projectId, r.id, r.revision, { ...r }, r.deletedAt !== null); }
-    else if (change.kind === "memory.updated" && change.projectId && change.memoryId) { const m = projectStore.getMemory(change.projectId, change.memoryId); emitSync("memory", m.projectId, m.id, m.revision, { title: m.title, content: m.content, category: m.category }, m.deletedAt !== null); }
-  } catch { /* snapshot best effort */ }
 };
-taskStore.onChange = change => {
-  broadcastSse({ kind: change.kind, at: Date.now(), payload: { ...change } });
-  try { const t = taskStore.getTask(change.projectId, change.taskId); emitSync("task", t.projectId, t.id, t.revision, { title: t.title, description: t.description, spec: t.spec, acceptanceCriteria: t.acceptanceCriteria, priority: t.priority, status: t.status, reviewStatus: t.reviewStatus, deploymentStatus: t.deploymentStatus }); } catch { /* best effort */ }
-};
-// Reuse the existing Telegram configuration for task notifications (best effort, in addition to
-// the in-app notification feed). No-op when Telegram is not configured.
-const deliverNotificationToTelegram = (notification: Notification): void => {
-  const token = process.env.TELEGRAM_BOT_TOKEN, chatId = process.env.TELEGRAM_CHAT_ID;
-  if (!token || !chatId) return;
-  const base = process.env.TELEGRAM_API_BASE || "https://api.telegram.org";
-  const body: Record<string, unknown> = { chat_id: chatId, text: `${notification.title}\n${notification.body}`.slice(0, 3500), disable_web_page_preview: true };
-  if (process.env.TELEGRAM_SESSIONS_THREAD_ID) body.message_thread_id = Number(process.env.TELEGRAM_SESSIONS_THREAD_ID);
-  void fetch(`${base}/bot${token}/sendMessage`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(() => {});
-};
-const notifier = new Notifier(notificationStore, knowledgeStore, deliverNotificationToTelegram);
-notificationStore.onChange = change => broadcastSse({ kind: change.kind, at: Date.now(), payload: { ...change } });
-taskStore.onLifecycle = (task, kind, fromStatus) => { try { notifier.fromTaskLifecycle(task, kind, fromStatus); } catch (error) { console.error("[notify]", error); } };
-knowledgeStore.onChange = change => {
-  broadcastSse({ kind: change.kind, at: Date.now(), payload: { ...change } });
-  try { notifier.fromKnowledge(change.projectId, change.section, change.id); } catch (error) { console.error("[notify]", error); }
-};
-syncStore.onChange = change => broadcastSse({ kind: "sync.updated", at: Date.now(), payload: { detail: change.detail } });
 function broadcastSse(event: SseEvent): void {
   if (event.kind === "session.upsert" && event.payload?.session) {
     let session = event.payload.session as unknown as SessionListItem;
-    const run = session.latestRunId ? runManager.getRun(session.latestRunId) : null;
-    const execution = session.latestRunId && !run?.config?.taskId ? orchestratorStore.getExecutionByRunId(session.latestRunId) : null;
-    const taskId = run?.config?.taskId || execution?.taskId;
-    if (taskId) session = { ...session, fromTask: true, taskId, taskExecutionAt: execution?.createdAt ?? run?.createdAt };
     event = { ...event, payload: { ...event.payload, session: { ...session, projectId: projectStore.projectForSession(session.id) } } };
   }
   const data = `event: ${event.kind}\ndata: ${JSON.stringify(event)}\n\n`;
@@ -7733,25 +7600,8 @@ runManager.on("sse", (event: SseEvent) => {
 });
 runManager.on("run.lifecycle", (event: RunLifecycleEvent) => {
   if (["completed", "failed", "stopped"].includes(event.kind)) {
-    // On clean completion, remove the worktree (the branch + committed work persist). On
-    // failure/stop we keep it for inspection and recovery.
-    if (event.kind === "completed") {
-      try {
-        const exec = orchestratorStore.getExecutionByRunId(event.run.id);
-        if (exec?.worktreePath) {
-          const repo = exec.taskId ? (() => { try { const t = taskStore.getTask(exec.projectId, exec.taskId!); return t.repositoryId ? projectStore.getRepository(exec.projectId, t.repositoryId) : null; } catch { return null; } })() : null;
-          const repoPath = repo ? (exec.environment === "desktop" ? repo.desktopPath : repo.cloudPath) : "";
-          if (repoPath) worktreeManager.remove(repoPath, exec.worktreePath);
-        }
-      } catch (error) { console.error("[orchestrator] worktree cleanup failed", error); }
-    }
-    try { taskOrchestrator.onRunOutcome(event.run.id, event.kind as "completed" | "failed" | "stopped", event.run.lastError ?? undefined); } catch (error) { console.error("[orchestrator] outcome handling failed", error); }
     memoryRuntime.revokeRun(event.run.id);
-    taskRuntime.revokeRun(event.run.id);
     fs.rmSync(path.join(RUNNER_MCP_DIR, `${event.run.id}.json`), { force: true });
-    fs.rmSync(path.join(RUNNER_MCP_DIR, `${event.run.id}.tasks.json`), { force: true });
-  } else if (event.kind === "updated") {
-    try { taskOrchestrator.heartbeat(event.run.id); } catch { /* best effort */ }
   }
   try {
     messageProjector.onLifecycle(event);
@@ -7797,32 +7647,11 @@ app.use("/api", createProjectRouter(projectStore, {
       || Boolean(stable && runManager.getRuns(false).some(run => ["running", "queued"].includes(run.status) && run.config.memorySessionId === stable));
   },
 }));
-app.use("/api", createTaskRouter(taskStore));
-app.use("/api", createKnowledgeRouter(knowledgeStore, taskStore));
-app.use("/api", createSyncRouter(syncStore, SYNC_DEVICE_ID));
-{
-  const orch = (fn: (req: express.Request) => unknown) => (req: express.Request, res: express.Response) => {
-    try { res.json({ ok: true, data: fn(req) }); } catch (error) { projectApiError(error, res); }
-  };
-  app.get("/api/orchestrator/config", orch(() => ({ config: taskOrchestrator.getConfig(), active: taskOrchestrator.activeExecutions() })));
-  app.put("/api/orchestrator/config", orch(req => ({ config: taskOrchestrator.setConfig(req.body) })));
-  app.post("/api/orchestrator/enable", orch(() => ({ config: taskOrchestrator.enable() })));
-  app.post("/api/orchestrator/disable", orch(() => ({ config: taskOrchestrator.disable() })));
-  app.post("/api/orchestrator/pause", orch(() => ({ config: taskOrchestrator.pause() })));
-  app.post("/api/orchestrator/resume", orch(() => ({ config: taskOrchestrator.resume() })));
-  app.post("/api/orchestrator/emergency-stop", orch(() => ({ config: taskOrchestrator.emergencyStop() })));
-  app.post("/api/orchestrator/clear-emergency-stop", orch(() => ({ config: taskOrchestrator.clearEmergencyStop() })));
-  app.post("/api/orchestrator/tick", orch(() => ({ started: taskOrchestrator.tick() })));
-  app.get("/api/orchestrator/executions", orch(req => ({ executions: orchestratorStore.listExecutions({ taskId: typeof req.query.taskId === "string" ? req.query.taskId : undefined, projectId: typeof req.query.projectId === "string" ? req.query.projectId : undefined, limit: Number(req.query.limit) || 200 }) })));
-  app.post("/api/projects/:projectId/tasks/:taskId/run-now", orch(req => {
-    if (req.body?.restart !== undefined && typeof req.body.restart !== "boolean") throw new Error("restart must be a boolean.");
-    return { execution: taskOrchestrator.runTaskNow(req.params.projectId, req.params.taskId, { restart: req.body?.restart === true }) };
-  }));
-  app.get("/api/notifications", orch(req => ({ notifications: notificationStore.list({ projectId: typeof req.query.projectId === "string" ? req.query.projectId : undefined, status: typeof req.query.status === "string" ? req.query.status : undefined, limit: Number(req.query.limit) || undefined }), unread: notificationStore.unreadCount(typeof req.query.projectId === "string" ? req.query.projectId : undefined) })));
-  app.post("/api/notifications/:id/read", orch(req => { notificationStore.markRead(req.params.id); return { ok: true }; }));
-  app.post("/api/notifications/read-all", orch(req => { notificationStore.markAllRead(typeof req.body?.projectId === "string" ? req.body.projectId : undefined); return { ok: true }; }));
-  app.post("/api/admin/backup", (req, res) => { projectStore.backup(path.join(dataDir, "backups")).then(file => res.json({ ok: true, data: { file } })).catch(error => projectApiError(error, res)); });
-}
+app.post("/api/admin/backup", (_req, res) => {
+  projectStore.backup(path.join(dataDir, "backups"))
+    .then(file => res.json(apiOk({ file })))
+    .catch(error => projectApiError(error, res));
+});
 
 function apiOk<T>(data: T): ApiResponse<T> {
   return { ok: true, data };
@@ -8326,12 +8155,11 @@ app.get("/api/sessions/list", (req, res) => {
   const startedAt = Date.now();
   const requestedProject = typeof req.query.projectId === "string" ? req.query.projectId : undefined;
   const grouped = req.query.grouped === "1";
-  const compact = grouped || req.query.latestTaskSessions === "1";
   let sessionItems = readSessionListItems(includeHistory);
-  if (compact) sessionItems = latestTaskSessions(sessionItems).filter(item => includeHistory || !item.scheduled);
+  if (grouped) sessionItems = sessionItems.filter(item => includeHistory || !item.scheduled);
   const filtered = requestedProject === undefined ? sessionItems : sessionItems.filter(item => requestedProject === "inbox" ? !item.projectId : item.projectId === requestedProject);
   let payload: { items: SessionListItem[]; nextCursor: string | null; projectCursors?: Record<string, string | null> };
-  try { payload = grouped ? projectSessionPages(filtered, limit) : compact ? sessionPage(filtered, limit, cursor) : sliceRunListItems(filtered, limit, cursor); }
+  try { payload = grouped ? projectSessionPages(filtered, limit) : requestedProject !== undefined ? sessionPage(filtered, limit, cursor) : sliceRunListItems(filtered, limit, cursor); }
   catch { res.status(400).json(apiErr("Invalid session cursor.")); return; }
   const response: SessionListResponse = {
     projectCursors: payload.projectCursors,
@@ -9205,10 +9033,7 @@ const httpServer = app.listen(API_PORT, HOST, () => {
     `[luma-assistant/server] listening on http://${HOST}:${listeningPort} | auth=${AUTH_ENABLED ? "enabled" : "disabled"}`,
   );
   memoryRuntime.url = `http://127.0.0.1:${listeningPort}/api/mcp/memory`;
-  taskRuntime.url = `http://127.0.0.1:${listeningPort}/api/mcp/tasks`;
-  // Periodic scheduling pass; a no-op unless autonomous execution is enabled in the config.
-  setInterval(() => { try { taskOrchestrator.tick(); } catch (error) { console.error("[orchestrator] tick failed", error); } }, 15_000).unref();
-  // Daily task-system database backup (retains the 10 most recent).
+  // Daily project database backup.
   setInterval(() => { void projectStore.backup(path.join(dataDir, "backups")).catch(error => console.error("[backup] failed", error)); }, 24 * 60 * 60_000).unref();
   sessionTelegramBridge?.start();
   modelCatalogService.start();

@@ -69,132 +69,12 @@ export class ProjectStore {
           created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER
         );
         CREATE INDEX IF NOT EXISTS idx_project_repositories_project ON project_repositories(project_id, deleted_at);
-        CREATE TABLE IF NOT EXISTS tasks (
-          id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES assistant_projects(id), repository_id TEXT REFERENCES project_repositories(id),
-          seq INTEGER NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL, spec TEXT NOT NULL, acceptance_criteria TEXT NOT NULL,
-          priority TEXT NOT NULL, status TEXT NOT NULL, review_status TEXT NOT NULL, deployment_status TEXT NOT NULL,
-          assigned_runner TEXT NOT NULL, model TEXT NOT NULL, reasoning_effort TEXT NOT NULL, execution_environment TEXT NOT NULL,
-          scheduled_start_at INTEGER, deadline_at INTEGER, max_execution_ms INTEGER, max_attempts INTEGER NOT NULL,
-          requires_human_review INTEGER NOT NULL, requires_deployment INTEGER NOT NULL, progress INTEGER NOT NULL, blocker TEXT,
-          git_branch TEXT, pull_request TEXT, order_key REAL NOT NULL, spec_revision INTEGER NOT NULL, active_snapshot_id TEXT,
-          archived_at INTEGER, cancelled_at INTEGER, revision INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id, archived_at, order_key);
-        CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(project_id, status);
-        CREATE TABLE IF NOT EXISTS task_dependencies (
-          task_id TEXT NOT NULL REFERENCES tasks(id), depends_on_task_id TEXT NOT NULL REFERENCES tasks(id),
-          PRIMARY KEY (task_id, depends_on_task_id)
-        );
-        CREATE TABLE IF NOT EXISTS task_spec_revisions (
-          id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), project_id TEXT NOT NULL REFERENCES assistant_projects(id),
-          revision INTEGER NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL, spec TEXT NOT NULL, acceptance_criteria TEXT NOT NULL,
-          priority TEXT NOT NULL, reason TEXT NOT NULL, actor TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE(task_id, revision)
-        );
-        CREATE TABLE IF NOT EXISTS task_spec_snapshots (
-          id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), project_id TEXT NOT NULL REFERENCES assistant_projects(id),
-          spec_revision INTEGER NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL, spec TEXT NOT NULL, acceptance_criteria TEXT NOT NULL,
-          priority TEXT NOT NULL, created_at INTEGER NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS task_comments (
-          id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), project_id TEXT NOT NULL REFERENCES assistant_projects(id),
-          author_kind TEXT NOT NULL, session_id TEXT, run_id TEXT, body TEXT NOT NULL, created_at INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_task_comments_task ON task_comments(task_id, created_at);
-        CREATE TABLE IF NOT EXISTS task_status_history (
-          id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), project_id TEXT NOT NULL REFERENCES assistant_projects(id),
-          kind TEXT NOT NULL, from_status TEXT, to_status TEXT NOT NULL, review_status TEXT NOT NULL, deployment_status TEXT NOT NULL,
-          progress INTEGER NOT NULL, note TEXT NOT NULL, actor TEXT NOT NULL, created_at INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_task_status_history_task ON task_status_history(task_id, created_at);
-        CREATE TABLE IF NOT EXISTS task_executions (
-          id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), project_id TEXT NOT NULL REFERENCES assistant_projects(id),
-          attempt INTEGER NOT NULL, runner TEXT NOT NULL, model TEXT NOT NULL, reasoning_effort TEXT NOT NULL, environment TEXT NOT NULL,
-          status TEXT NOT NULL, run_id TEXT, session_id TEXT, snapshot_id TEXT, branch TEXT, worktree_path TEXT,
-          lease_owner TEXT NOT NULL, lease_expires_at INTEGER NOT NULL, heartbeat_at INTEGER NOT NULL,
-          started_at INTEGER, finished_at INTEGER, error TEXT, result_summary TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_task_executions_task ON task_executions(task_id, created_at);
-        CREATE INDEX IF NOT EXISTS idx_task_executions_status ON task_executions(status);
-        CREATE UNIQUE INDEX IF NOT EXISTS idx_task_executions_run ON task_executions(run_id) WHERE run_id IS NOT NULL;
-        CREATE TABLE IF NOT EXISTS resource_locks (
-          id TEXT PRIMARY KEY, project_id TEXT REFERENCES assistant_projects(id), key TEXT NOT NULL UNIQUE,
-          holder_execution_id TEXT NOT NULL REFERENCES task_executions(id), acquired_at INTEGER NOT NULL, expires_at INTEGER NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS task_system_config (
-          key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS backlog_items (
-          id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES assistant_projects(id), title TEXT NOT NULL, note TEXT NOT NULL,
-          priority TEXT NOT NULL, repository_id TEXT REFERENCES project_repositories(id), status TEXT NOT NULL, converted_task_id TEXT,
-          author_kind TEXT NOT NULL, revision INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_backlog_project ON backlog_items(project_id, status);
-        CREATE TABLE IF NOT EXISTS technical_logs (
-          id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES assistant_projects(id), task_id TEXT, repository_id TEXT,
-          environment TEXT NOT NULL, resource TEXT NOT NULL, category TEXT NOT NULL, previous_state TEXT NOT NULL, new_state TEXT NOT NULL,
-          reason TEXT NOT NULL, result TEXT NOT NULL, verification TEXT NOT NULL, rollback TEXT NOT NULL,
-          author_kind TEXT NOT NULL, session_id TEXT, run_id TEXT, created_at INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_technical_logs_project ON technical_logs(project_id, created_at);
-        CREATE TABLE IF NOT EXISTS architecture_decisions (
-          id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES assistant_projects(id), seq INTEGER NOT NULL, title TEXT NOT NULL,
-          context TEXT NOT NULL, decision TEXT NOT NULL, reason TEXT NOT NULL, alternatives TEXT NOT NULL, consequences TEXT NOT NULL,
-          related_task_ids TEXT NOT NULL, status TEXT NOT NULL, author_kind TEXT NOT NULL, revision INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_decisions_project ON architecture_decisions(project_id, created_at);
-        CREATE TABLE IF NOT EXISTS decision_revisions (
-          id TEXT PRIMARY KEY, decision_id TEXT NOT NULL REFERENCES architecture_decisions(id), project_id TEXT NOT NULL,
-          revision INTEGER NOT NULL, snapshot TEXT NOT NULL, author_kind TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE(decision_id, revision)
-        );
-        CREATE TABLE IF NOT EXISTS deployments (
-          id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES assistant_projects(id), task_id TEXT, repository_id TEXT,
-          environment TEXT NOT NULL, commit_hash TEXT NOT NULL, version TEXT NOT NULL, status TEXT NOT NULL, result TEXT NOT NULL,
-          health_checks TEXT NOT NULL, rollback_info TEXT NOT NULL, url TEXT NOT NULL,
-          author_kind TEXT NOT NULL, session_id TEXT, run_id TEXT, created_at INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_deployments_project ON deployments(project_id, created_at);
-        CREATE TABLE IF NOT EXISTS approvals (
-          id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES assistant_projects(id), task_id TEXT, execution_id TEXT,
-          kind TEXT NOT NULL, summary TEXT NOT NULL, proposed_action TEXT NOT NULL, task_revision INTEGER, status TEXT NOT NULL,
-          requested_by_kind TEXT NOT NULL, requested_session_id TEXT, requested_run_id TEXT, note TEXT NOT NULL,
-          decided_at INTEGER, revision INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_approvals_project ON approvals(project_id, status, created_at);
-        CREATE TABLE IF NOT EXISTS notifications (
-          id TEXT PRIMARY KEY, project_id TEXT REFERENCES assistant_projects(id), task_id TEXT, kind TEXT NOT NULL,
-          title TEXT NOT NULL, body TEXT NOT NULL, link TEXT NOT NULL, status TEXT NOT NULL, dedupe_key TEXT,
-          created_at INTEGER NOT NULL, read_at INTEGER
-        );
-        CREATE UNIQUE INDEX IF NOT EXISTS idx_notifications_dedupe ON notifications(dedupe_key) WHERE dedupe_key IS NOT NULL;
-        CREATE INDEX IF NOT EXISTS idx_notifications_status ON notifications(status, created_at);
-        CREATE TABLE IF NOT EXISTS sync_devices (
-          id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, last_seen_at INTEGER NOT NULL, created_at INTEGER NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS sync_events (
-          seq INTEGER PRIMARY KEY AUTOINCREMENT, entity_type TEXT NOT NULL, entity_id TEXT NOT NULL, project_id TEXT,
-          op TEXT NOT NULL, revision INTEGER NOT NULL, content_hash TEXT NOT NULL, payload TEXT, device_id TEXT NOT NULL, created_at INTEGER NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS synced_records (
-          entity_type TEXT NOT NULL, entity_id TEXT NOT NULL, project_id TEXT, revision INTEGER NOT NULL, content_hash TEXT NOT NULL,
-          payload TEXT, deleted INTEGER NOT NULL, origin_device TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (entity_type, entity_id)
-        );
-        CREATE TABLE IF NOT EXISTS sync_cursors (
-          peer_device_id TEXT PRIMARY KEY, last_seq INTEGER NOT NULL, updated_at INTEGER NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS sync_conflicts (
-          id TEXT PRIMARY KEY, entity_type TEXT NOT NULL, entity_id TEXT NOT NULL, project_id TEXT,
-          local_revision INTEGER NOT NULL, remote_revision INTEGER NOT NULL, local_payload TEXT, remote_payload TEXT,
-          status TEXT NOT NULL, resolution TEXT, created_at INTEGER NOT NULL, resolved_at INTEGER
-        );
-        CREATE INDEX IF NOT EXISTS idx_sync_conflicts_status ON sync_conflicts(status, created_at);
       `);
       // Migration 1 -> 2: project knowledge fields. Additive columns with defaults so existing rows survive.
       this.addColumn("assistant_projects", "description", "TEXT NOT NULL DEFAULT ''");
       this.addColumn("assistant_projects", "architecture", "TEXT NOT NULL DEFAULT ''");
       this.addColumn("assistant_projects", "infrastructure", "TEXT NOT NULL DEFAULT ''");
       this.addColumn("assistant_projects", "default_branch", "TEXT NOT NULL DEFAULT 'main'");
-      // Migration 8 -> 9: per-task system prompt (sent with the spec prompt for autonomous runs).
-      this.addColumn("tasks", "system_prompt", "TEXT NOT NULL DEFAULT ''");
       this.db.pragma(`user_version = ${PROJECT_DB_VERSION}`);
     }).immediate();
   }
@@ -206,8 +86,7 @@ export class ProjectStore {
 
   close(): void { this.db.close(); }
 
-  // Consistent online backup of the whole task-system database (projects, tasks, knowledge,
-  // executions, sync log). Returns the written file path.
+  // Consistent online backup of the project database. Returns the written file path.
   async backup(directory: string, now: number = Date.now()): Promise<string> {
     fs.mkdirSync(directory, { recursive: true });
     const file = path.join(directory, `projects-${now}.sqlite`);
@@ -515,9 +394,7 @@ export class ProjectStore {
 
   // --- Knowledge export -------------------------------------------------------------------
   // Renders the project's knowledge folder (Overview / Instructions / Architecture /
-  // Infrastructure / Repositories / Memory) as structured JSON and/or Markdown. Later phases
-  // extend the payload with Specifications, Tasks, Backlog, Technical Logs, Decisions and
-  // Deployments as those tables arrive.
+  // Infrastructure / Repositories / Memory) as structured JSON and/or Markdown.
   exportProject(projectId: string, format: "markdown" | "json" | "both" = "both"): { format: string; json?: Record<string, unknown>; markdown?: string } {
     const project = this.projectRow(projectId);
     const repositories = this.listRepositories(projectId);

@@ -23,10 +23,3 @@ export async function findSessionTarget(
   } while (cursor);
   return null;
 }
-
-export function taskSessionUrl(sessionId: string, runId: string | null, projectId: string, popup = true): string {
-  const query = new URLSearchParams({ session: sessionId, sessionProject: projectId });
-  if (runId) query.set("sessionRun", runId);
-  if (popup) query.set("sessionPopup", "1");
-  return `/?${query}#/`;
-}

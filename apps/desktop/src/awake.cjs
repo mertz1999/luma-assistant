@@ -36,7 +36,7 @@ class AutomaticWake {
     let busy = true;
     try {
       const activity = await this.readActivity();
-      const counts = [activity.activeRuns, activity.activeTasks];
+      const counts = [activity.activeRuns];
       if (counts.every(count => Number.isSafeInteger(count) && count >= 0)) busy = counts.some(count => count > 0);
     } catch { /* Unknown activity must not let a running agent sleep. */ }
     if (generation !== this.generation) return;

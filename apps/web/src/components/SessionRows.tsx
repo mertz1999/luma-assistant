@@ -5,7 +5,7 @@ import type { RunStatus } from "@luma/shared";
 import { cn } from "@/lib/utils";
 
 export function SessionRows({ sessions, selectedSessionId, onSelectSession, onRenameSession, onDeleteSession }: {
-  sessions: { id: string; title: string; status: RunStatus; running?: boolean; needsReview?: boolean; fromTask?: boolean; readOnly?: boolean }[];
+  sessions: { id: string; title: string; status: RunStatus; running?: boolean; needsReview?: boolean; readOnly?: boolean }[];
   selectedSessionId: string | null;
   onSelectSession(id: string): void;
   onRenameSession?(id: string): void;
@@ -47,7 +47,7 @@ export function SessionRows({ sessions, selectedSessionId, onSelectSession, onRe
   if (!sessions.length) return null;
   return (
     <><ul className="space-y-0.5">
-      {sessions.map(({ id, title, status, running = status === "running", needsReview, fromTask }) => (
+      {sessions.map(({ id, title, status, running = status === "running", needsReview }) => (
         <li key={id} className="group flex min-w-0 items-center">
           <button
             type="button"
@@ -61,7 +61,7 @@ export function SessionRows({ sessions, selectedSessionId, onSelectSession, onRe
             onClick={() => onSelectSession(id)}
             onContextMenu={event => openMenu(event, id)}
             aria-haspopup={onRenameSession || onDeleteSession ? "menu" : undefined}
-            title={`${title || "Session"} · ${status}${needsReview ? " · Ready to review" : ""}${fromTask ? " · Created by a task" : ""}`}
+            title={`${title || "Session"} · ${status}${needsReview ? " · Ready to review" : ""}`}
           >
             <span className="relative flex h-3 w-3 shrink-0 items-center justify-center" aria-hidden="true">
               {running ? <span className="absolute inset-0 rounded-full border border-brand/70 motion-safe:animate-spin motion-safe:border-r-transparent" /> : null}
@@ -71,7 +71,6 @@ export function SessionRows({ sessions, selectedSessionId, onSelectSession, onRe
               )} />
             </span>
             <span className="min-w-0 flex-1 truncate" dir="auto">{title || "Session"}</span>
-            {fromTask ? <span className="shrink-0 rounded-full border border-brand/40 px-1.5 py-0.5 text-[9px] font-medium uppercase tracking-wide text-brand" aria-label="Created by a task">Task</span> : null}
           </button>
           {onRenameSession || onDeleteSession ? <button type="button" aria-label={`Options for ${title || "Session"}`} aria-haspopup="menu" aria-expanded={menu?.id === id} onClick={event => openMenu(event, id)} className="inline-flex h-8 w-7 shrink-0 items-center justify-center rounded-md text-foreground/50 hover:bg-control-hover hover:text-foreground focus-visible:outline focus-visible:outline-brand lg:opacity-0 lg:group-hover:opacity-100 lg:focus:opacity-100"><MoreHorizontal className="h-4 w-4" /></button> : null}
         </li>

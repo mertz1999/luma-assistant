@@ -23,8 +23,8 @@ function fixture(readActivity) {
   return { wake, power, started, stopped, scheduled, poll };
 }
 
-test('one or more chats share a blocker until the last chat and task finish', async () => {
-  const activity = { activeRuns: 2, activeTasks: 0 };
+test('one or more chats share a blocker until the last chat finishes', async () => {
+  const activity = { activeRuns: 2 };
   const f = fixture(async () => activity);
   f.wake.start();
   await settled();
@@ -32,10 +32,7 @@ test('one or more chats share a blocker until the last chat and task finish', as
   activity.activeRuns = 1;
   await f.poll();
   assert.equal(f.wake.isActive(), true);
-  activity.activeRuns = 0; activity.activeTasks = 1;
-  await f.poll();
-  assert.equal(f.wake.isActive(), true, 'task work is protected after its chat finishes');
-  activity.activeTasks = 0;
+  activity.activeRuns = 0;
   await f.poll();
   assert.equal(f.wake.isActive(), false);
   assert.equal(f.started.length, 1);
@@ -44,30 +41,30 @@ test('one or more chats share a blocker until the last chat and task finish', as
 });
 
 test('new local work reacquires protection after the engine was idle', async () => {
-  const activity = { activeRuns: 0, activeTasks: 0 };
+  const activity = { activeRuns: 0 };
   const f = fixture(async () => activity);
   f.wake.start();
   await settled();
   assert.equal(f.wake.isActive(), false);
-  activity.activeTasks = 1;
+  activity.activeRuns = 1;
   await f.poll();
   assert.equal(f.wake.isActive(), true);
-  activity.activeTasks = 0;
+  activity.activeRuns = 0;
   await f.poll();
   assert.equal(f.wake.isActive(), false);
   f.wake.stop();
 });
 
 test('missing or invalid activity keeps the Mac awake until confirmed idle', async () => {
-  let result = { activeRuns: 1, activeTasks: 0 };
+  let result = { activeRuns: 1 };
   const f = fixture(async () => { if (result instanceof Error) throw result; return result; });
   f.wake.start(); await settled();
-  for (const invalid of [new Error('engine timeout'), null, {}, {activeRuns:-1,activeTasks:0}, {activeRuns:NaN,activeTasks:0}]) {
+  for (const invalid of [new Error('engine timeout'), null, {}, {activeRuns:-1}, {activeRuns:NaN}]) {
     result = invalid;
     await f.poll();
     assert.equal(f.wake.isActive(), true);
   }
-  result = { activeRuns: 0, activeTasks: 0 };
+  result = { activeRuns: 0 };
   await f.poll();
   assert.equal(f.wake.isActive(), false);
   result = new Error('new activity unknown');
@@ -77,7 +74,7 @@ test('missing or invalid activity keeps the Mac awake until confirmed idle', asy
 });
 
 test('automatic protection never releases the separate Keep screen on blocker', async () => {
-  const f = fixture(async () => ({activeRuns:0,activeTasks:0}));
+  const f = fixture(async () => ({activeRuns:0}));
   const manual = f.power.start('prevent-display-sleep');
   f.wake.start(); await settled();
   assert.equal(f.wake.isActive(), false);
@@ -94,7 +91,7 @@ test('stopping an engine releases its blocker and ignores late responses', async
   assert.equal(f.wake.isActive(), true);
   f.wake.stop();
   assert.equal(f.wake.isActive(), false);
-  resolve({activeRuns:3,activeTasks:1}); await settled();
+  resolve({activeRuns:3}); await settled();
   assert.equal(f.wake.isActive(), false);
   assert.equal(f.scheduled.length, 0);
 });
@@ -103,10 +100,10 @@ test('an old engine response cannot clear the replacement engine protection', as
   const resolve = [];
   const f = fixture(() => new Promise(done => resolve.push(done)));
   f.wake.start(); f.wake.start();
-  resolve[0]({activeRuns:0,activeTasks:0}); await settled();
+  resolve[0]({activeRuns:0}); await settled();
   assert.equal(f.wake.isActive(), true);
   assert.equal(f.scheduled.length, 0);
-  resolve[1]({activeRuns:1,activeTasks:0}); await settled();
+  resolve[1]({activeRuns:1}); await settled();
   assert.equal(f.wake.isActive(), true);
   assert.equal(f.scheduled.length, 1);
   f.wake.stop();
@@ -118,7 +115,7 @@ test('slow health checks never overlap and cancelled timers cannot restart polli
   f.wake.start(); await settled();
   assert.equal(calls, 1);
   assert.equal(f.scheduled.length, 0);
-  resolve({activeRuns:0,activeTasks:0}); await settled();
+  resolve({activeRuns:0}); await settled();
   const timer = f.scheduled[0];
   assert.equal(timer.delay, 2000);
   f.wake.stop();
@@ -128,7 +125,7 @@ test('slow health checks never overlap and cancelled timers cannot restart polli
 });
 
 test('a cancelled old timer cannot hide the replacement engine timer', async () => {
-  const f = fixture(async () => ({activeRuns:1,activeTasks:0}));
+  const f = fixture(async () => ({activeRuns:1}));
   f.wake.start(); await settled();
   const old = f.scheduled[0];
   f.wake.start(); await settled();

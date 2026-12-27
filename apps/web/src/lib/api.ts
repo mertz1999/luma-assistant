@@ -139,13 +139,12 @@ export function getRunList(limit = 60, cursor?: string | null, includeHistory = 
   return request(`/api/runs/list?${params.toString()}`);
 }
 
-export function getSessionList(limit = 60, cursor?: string | null, includeHistory = false, options?: { projectId?: string; grouped?: boolean; latestTaskSessions?: boolean }): Promise<SessionListResponse> {
+export function getSessionList(limit = 60, cursor?: string | null, includeHistory = false, options?: { projectId?: string; grouped?: boolean }): Promise<SessionListResponse> {
   const params = new URLSearchParams({ limit: String(limit) });
   if (cursor) params.set("cursor", cursor);
   if (includeHistory) params.set("includeHistory", "1");
   if (options?.projectId !== undefined) params.set("projectId", options.projectId);
   if (options?.grouped) params.set("grouped", "1");
-  if (options?.latestTaskSessions) params.set("latestTaskSessions", "1");
   return request(`/api/sessions/list?${params.toString()}`);
 }
 

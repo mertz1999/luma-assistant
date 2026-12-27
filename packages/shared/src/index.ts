@@ -1,9 +1,5 @@
 import { z } from "zod";
 export * from "./projects.js";
-export * from "./tasks.js";
-export * from "./task-stages.js";
-export * from "./knowledge.js";
-export * from "./sync.js";
 export * from "./remote.js";
 
 export const runStatusSchema = z.enum(["queued", "running", "completed", "failed", "stopped"]);
@@ -213,10 +209,6 @@ export type AgentListResponse = {
 export const runConfigSchema = z.object({
   projectId: z.string().min(1).nullable().optional(),
   memorySessionId: z.string().optional(),
-  // Set by the autonomous task orchestrator (Phase 4) so the luma-tasks MCP scopes the run to
-  // its assigned task/execution. Absent for ordinary chat sessions.
-  taskId: z.string().min(1).nullable().optional(),
-  executionId: z.string().min(1).nullable().optional(),
   runner: runRunnerSchema.default("codex"),
   workspace: z.string().min(1),
   prompt: z.string().min(1),
@@ -444,9 +436,6 @@ export type SessionListItem = {
   messageCount: number;
   historyOnly: boolean;
   scheduled?: boolean;
-  fromTask?: boolean;
-  taskId?: string;
-  taskExecutionAt?: number;
 };
 
 export type ChatMessage = {
@@ -630,10 +619,6 @@ export const sseEventKinds = [
   "project.updated",
   "memory.updated",
   "repository.updated",
-  "task.updated",
-  "knowledge.updated",
-  "notification.created",
-  "sync.updated",
   "run.started",
   "run.stdout",
   "run.stderr",

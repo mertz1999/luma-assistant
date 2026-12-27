@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { SessionListItem } from "@luma/shared";
-import { latestTaskSessions, sessionPage, projectSessionPages } from "../src/session-list.js";
+import { sessionPage, projectSessionPages } from "../src/session-list.js";
 import { MessageDatabase } from "../src/message-db.js";
 
 const row = (id: string, projectId = "p1", extra: Partial<SessionListItem> = {}): SessionListItem => ({
@@ -24,15 +24,6 @@ test("each project gets its own latest ten and independent continuation", () => 
   assert.equal(older.items.length, 10);
   assert.ok(older.items.every(i => !first.some(f => f.id === i.id)));
   assert.equal(sessionPage(items.filter(i => i.projectId === "p2"), 10, initial.projectCursors.p2).items.length, 2);
-});
-
-test("retry collapse precedes pagination and latest attempt wins over later updates to an old attempt", () => {
-  const retry = row("retry", "p1", { taskId: "t1", taskExecutionAt: 30, updatedAt: 30 });
-  const rows = Array.from({ length: 24 }, (_, i) => row(`old${i}`, "p1", { taskId: "t1", taskExecutionAt: i, updatedAt: 200 + i }));
-  const compact = latestTaskSessions([...rows, retry, row("manual"), row("other-task", "p1", { taskId: "t2" }), row("other-project", "p2", { taskId: "t1" })]);
-  assert.equal(compact.length, 4);
-  assert.equal(compact.filter(i => i.projectId === "p1" && i.taskId === "t1")[0].id, retry.id);
-  assert.equal(projectSessionPages(compact).items.length, 4);
 });
 
 test("keyset pagination survives a new session, deletion and identical timestamps", () => {

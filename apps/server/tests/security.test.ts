@@ -6,7 +6,6 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import { redactSecrets } from "../src/redact.js";
 import { ProjectStore } from "../src/project-store.js";
-import { KnowledgeStore } from "../src/knowledge-store.js";
 
 test("redactSecrets masks common credential shapes", () => {
   assert.ok(!redactSecrets("key is sk-ABCDEF0123456789abcdef").includes("sk-ABCDEF"));
@@ -14,18 +13,6 @@ test("redactSecrets masks common credential shapes", () => {
   assert.ok(!redactSecrets("token=supersecretvalue123").includes("supersecretvalue123"));
   assert.ok(redactSecrets("Authorization: Bearer abcdef123456789").includes("Bearer [REDACTED]"));
   assert.equal(redactSecrets("nothing sensitive here"), "nothing sensitive here");
-});
-
-test("technical logs are redacted before storage", () => {
-  const projects = new ProjectStore(":memory:");
-  const knowledge = new KnowledgeStore(projects.db);
-  try {
-    const project = projects.createProject({ name: "P", instructions: "", allowAgentMemory: true });
-    knowledge.addTechnicalLog(project.id, { resource: "env", category: "security", reason: "set api_key=sk-SHOULDNOTPERSIST123456", newState: "token=anotherSecretValue99" }, { kind: "session", sessionId: "s", runId: "r" });
-    const log = knowledge.searchTechnicalLogs(project.id)[0];
-    assert.ok(!log.reason.includes("sk-SHOULDNOTPERSIST"), "secret removed from reason");
-    assert.ok(!log.newState.includes("anotherSecretValue99"), "secret removed from new state");
-  } finally { projects.close(); }
 });
 
 test("database backup produces a readable copy", async () => {

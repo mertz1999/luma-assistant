@@ -37,7 +37,7 @@ Local history, settings, logs, and isolated runner state live under `~/Library/A
 
 Turn on **Keep screen on** in the Desktop toolbar to prevent idle display sleep. The toggle starts off each time you launch Luma, and stays active across connection switches and window closures until you turn it off or quit.
 
-From version 0.3.8, Luma automatically prevents idle system sleep while local chats or task executions are running. This continues when you close the window or switch to Cloud, and releases when local work finishes. The display can turn off unless you enable **Keep screen on** separately. Keep the lid open: macOS can still sleep when you close it or explicitly choose Sleep. Cloud-only jobs execute on the server and do not require this Mac to stay awake.
+From version 0.3.8, Luma automatically prevents idle system sleep while local chats or agents are running. This continues when you close the window or switch to Cloud, and releases when local work finishes. The display can turn off unless you enable **Keep screen on** separately. Keep the lid open: macOS can still sleep when you close it or explicitly choose Sleep. Cloud-only jobs execute on the server and do not require this Mac to stay awake.
 
 ## Connection isolation
 
