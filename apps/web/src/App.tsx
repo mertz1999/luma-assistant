@@ -116,6 +116,7 @@ import {
 } from "@/lib/api";
 import { parsePlanningMessage, type PlanningSegment } from "@/lib/planning";
 import { createScreenWakeLockController } from "@/lib/screenWakeLock";
+import { InFlightReads } from "@/lib/loading";
 import { resolveTextDirection } from "@/lib/textDirection";
 import { isDesktopLocal } from "@/lib/desktop";
 import { ProjectsContext, useProjects, useProjectState } from "@/lib/projects";
@@ -2103,6 +2104,11 @@ export function App(): JSX.Element {
   const [messageNextCursorByRunId, setMessageNextCursorByRunId] = useState<Record<string, string | null>>({});
   const [loadingMessagesByRunId, setLoadingMessagesByRunId] = useState<Record<string, boolean>>({});
   const [selectedRunRecord, setSelectedRunRecord] = useState<RunRecord | null>(null);
+  const readsRef = useRef(new InFlightReads());
+  const [messageLoadErrors, setMessageLoadErrors] = useState<Record<string, string | null>>({});
+  const [debugRunRecord, setDebugRunRecord] = useState<RunRecord | null>(null);
+  const [debugLoadingRunId, setDebugLoadingRunId] = useState<string | null>(null);
+  const [debugError, setDebugError] = useState<{ runId: string; text: string } | null>(null);
   const [tokenUsageBySession, setTokenUsageBySession] = useState<Record<string, TokenUsageSummary | null>>({});
   const [tokenUsageLoadingSessionId, setTokenUsageLoadingSessionId] = useState<string | null>(null);
   const [tokenUsageError, setTokenUsageError] = useState<string | null>(null);
@@ -2855,8 +2861,8 @@ export function App(): JSX.Element {
     return [...base, ...slashEntries].sort((a, b) => a.at - b.at);
   }, [messagesByRunId, sessionTimelineKey, slashEntriesBySession]);
   const debugLogs = useMemo(
-    () => collectSessionDebugLogs(selectedRunRecord ? [selectedRunRecord] : []),
-    [selectedRunRecord],
+    () => collectSessionDebugLogs(debugRunRecord?.id === selectedRunId ? [debugRunRecord] : []),
+    [debugRunRecord, selectedRunId],
   );
   const visibleTimeline = timeline;
   const hiddenTimelineCount = selectedSessionId && messageNextCursorByRunId[selectedSessionId] ? messagePageSize : 0;
@@ -3346,26 +3352,26 @@ export function App(): JSX.Element {
   async function loadRunMessagesPage(sessionId: string, options?: { reset?: boolean; before?: string | null }): Promise<void> {
     const before = options?.reset ? null : (options?.before ?? messageNextCursorByRunId[sessionId] ?? null);
     if (!options?.reset && !before) return;
-
-    setLoadingMessagesByRunId((prev) => ({ ...prev, [sessionId]: true }));
-    try {
-      const payload = await getSessionMessages(sessionId, before);
-      setMessagesByRunId((prev) => ({
-        ...prev,
-        [sessionId]: options?.reset
-          ? timelineEntriesFromMessages(payload.messages)
-          : mergeTimelineEntries(
-            timelineEntriesFromMessages(payload.messages),
-            prev[sessionId] || [],
-          ),
-      }));
-      setMessageNextCursorByRunId((prev) => ({ ...prev, [sessionId]: payload.nextCursor }));
-      if (selectedSessionIdRef.current === sessionId && payload.latestRunId !== undefined) {
-        setSelectedRunId(payload.latestRunId);
+    return readsRef.current.run(`messages:${sessionId}`, async () => {
+      setLoadingMessagesByRunId(prev => ({ ...prev, [sessionId]: true }));
+      setMessageLoadErrors(prev => ({ ...prev, [sessionId]: null }));
+      try {
+        const payload = await getSessionMessages(sessionId, before);
+        setMessagesByRunId(prev => ({
+          ...prev,
+          [sessionId]: options?.reset
+            ? timelineEntriesFromMessages(payload.messages)
+            : mergeTimelineEntries(timelineEntriesFromMessages(payload.messages), prev[sessionId] || []),
+        }));
+        setMessageNextCursorByRunId(prev => ({ ...prev, [sessionId]: payload.nextCursor }));
+        if (selectedSessionIdRef.current === sessionId && payload.latestRunId !== undefined) setSelectedRunId(payload.latestRunId);
+      } catch (error) {
+        // Keep the previous timeline and draft usable when a download fails.
+        setMessageLoadErrors(prev => ({ ...prev, [sessionId]: error instanceof Error ? error.message : "Could not load chat. Please retry." }));
+      } finally {
+        setLoadingMessagesByRunId(prev => ({ ...prev, [sessionId]: false }));
       }
-    } finally {
-      setLoadingMessagesByRunId((prev) => ({ ...prev, [sessionId]: false }));
-    }
+    });
   }
 
   async function reloadSelectedChat(): Promise<void> {
@@ -3394,12 +3400,31 @@ export function App(): JSX.Element {
   }
 
   async function loadSelectedRunRecord(runId: string): Promise<void> {
-    try {
-      const payload = await getRun(runId);
-      setSelectedRunRecord(payload.run);
-    } catch {
-      setSelectedRunRecord(null);
-    }
+    return readsRef.current.run(`run:${runId}`, async () => {
+      try {
+        const payload = await getRun(runId);
+        if (selectedRunIdRef.current === runId) setSelectedRunRecord(payload.run);
+      } catch {
+        // A background status refresh must not erase a working chat.
+      }
+    });
+  }
+
+  async function loadDebugLogs(): Promise<void> {
+    const runId = selectedRunIdRef.current;
+    if (!runId) return;
+    return readsRef.current.run(`debug:${runId}`, async () => {
+      setDebugLoadingRunId(runId);
+      setDebugError(null);
+      try {
+        const payload = await getRun(runId, "stderr");
+        if (selectedRunIdRef.current === runId) setDebugRunRecord(payload.run);
+      } catch (error) {
+        setDebugError({ runId, text: error instanceof Error ? error.message : "Could not load logs." });
+      } finally {
+        setDebugLoadingRunId(current => current === runId ? null : current);
+      }
+    });
   }
 
   function scheduleSelectedRunRefresh(sessionKey: string, runId: string | null): void {
@@ -5031,6 +5056,7 @@ export function App(): JSX.Element {
             }}
             leftSidebarOpen={leftSidebarOpen}
             onOpenLeftSidebar={() => setLeftSidebarOpen(true)}
+            loadError={selectedSessionId ? messageLoadErrors[selectedSessionId] : null}
             reloadingChat={Boolean(selectedSessionId && loadingMessagesByRunId[selectedSessionId])}
             onReloadChat={() => void reloadSelectedChat()}
             timeline={visibleTimeline}
@@ -5121,6 +5147,9 @@ export function App(): JSX.Element {
             toggleTheme={toggleTheme}
             ansi={ansi}
             debugLogs={debugLogs}
+            debugLogsLoading={Boolean(selectedRunId && debugLoadingRunId === selectedRunId)}
+            debugLogsError={debugError?.runId === selectedRunId ? debugError.text : null}
+            onLoadDebugLogs={loadDebugLogs}
             selectedSessionId={selectedSessionId}
             selectedSession={selectedSession}
             selectedSessionTokenUsage={selectedSessionId ? tokenUsageBySession[selectedSessionId] : undefined}
@@ -5392,6 +5421,9 @@ export function App(): JSX.Element {
                 toggleTheme={toggleTheme}
                 ansi={ansi}
                 debugLogs={debugLogs}
+            debugLogsLoading={Boolean(selectedRunId && debugLoadingRunId === selectedRunId)}
+            debugLogsError={debugError?.runId === selectedRunId ? debugError.text : null}
+            onLoadDebugLogs={loadDebugLogs}
                 selectedSessionId={selectedSessionId}
                 selectedSession={selectedSession}
                 selectedSessionTokenUsage={selectedSessionId ? tokenUsageBySession[selectedSessionId] : undefined}
@@ -5984,6 +6016,7 @@ type CenterPanelProps = {
   leftSidebarOpen: boolean;
   onOpenLeftSidebar: () => void;
   reloadingChat: boolean;
+  loadError?: string | null;
   onReloadChat: () => void;
   timeline: TimelineEntry[];
   hiddenTimelineCount: number;
@@ -6399,6 +6432,12 @@ function CenterPanel(props: CenterPanelProps): JSX.Element {
       </div>
 
       <CardContent className="flex min-h-0 flex-1 flex-col gap-0 p-0">
+        {props.loadError ? (
+          <div role="alert" className="flex items-center justify-between gap-3 border-b border-card-border bg-surface-2 px-4 py-2 text-sm">
+            <span>{props.loadError}</span>
+            <Button type="button" variant="ghost" size="sm" disabled={props.reloadingChat} onClick={props.onReloadChat}>Retry loading chat</Button>
+          </div>
+        ) : null}
         {timelineFeed}
 
         <form
@@ -6932,6 +6971,9 @@ type ClaudeRightPanelProps = {
   toggleTheme: () => void;
   ansi: Convert;
   debugLogs: DebugLogEntry[];
+  debugLogsLoading: boolean;
+  debugLogsError: string | null;
+  onLoadDebugLogs: () => Promise<void>;
   selectedSessionId: string | null;
   selectedSession: SessionCard | null;
   selectedSessionTokenUsage: TokenUsageSummary | null | undefined;
@@ -7275,10 +7317,14 @@ function ClaudeRightPanel(props: ClaudeRightPanelProps): JSX.Element {
               </Button>
             </div>
 
-            {props.debugLogs.length > 0 ? (
-              <details className="rounded-md border border-card-border bg-surface-2 p-3">
-                <summary className="cursor-pointer text-sm font-semibold">Debug logs ({props.debugLogs.length})</summary>
+            {props.selectedSession?.latestRunId ? (
+              <details className="rounded-md border border-card-border bg-surface-2 p-3" onToggle={event => { if (event.currentTarget.open) void props.onLoadDebugLogs(); }}>
+                <summary className="cursor-pointer text-sm font-semibold">Debug logs</summary>
                 <div className="mt-2 space-y-2">
+                  {props.debugLogsLoading ? <p role="status" className="text-xs text-muted">Loading logs…</p> : null}
+                  {props.debugLogsError ? <p role="alert" className="text-xs">{props.debugLogsError}</p> : null}
+                  {!props.debugLogsLoading && !props.debugLogsError && !props.debugLogs.length ? <p className="text-xs text-muted">No diagnostic errors recorded for this run.</p> : null}
+                  <Button type="button" variant="ghost" size="sm" disabled={props.debugLogsLoading} onClick={() => void props.onLoadDebugLogs()}>Refresh logs</Button>
                   {props.debugLogs.map((entry) => (
                     <div key={entry.key} className="rounded-md border border-card-border bg-control px-3 py-2">
                       <div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-foreground/65">

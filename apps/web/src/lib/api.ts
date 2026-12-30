@@ -27,6 +27,7 @@ import type {
   TerminalSessionSnapshot,
   RunnerModelCatalogs,
 } from "@luma/shared";
+import { withRequestDeadline } from "./loading";
 
 type ApiResponse<T> =
   | { ok: true; data: T }
@@ -53,14 +54,16 @@ export async function request<T>(url: string, init?: RequestInit): Promise<T> {
     headers.set("Authorization", `Bearer ${sentToken}`);
   }
 
-  const response = await fetch(url, { ...init, headers });
-  if (response.status === 401 && sentToken && sentToken === authToken && url !== "/api/auth/login") emitUnauthorized();
-
-  const payload = (await response.json()) as ApiResponse<T>;
-  if (!payload.ok) {
-    throw new Error(payload.error.message || "Request failed");
-  }
-  return payload.data;
+  return withRequestDeadline(async signal => {
+    const response = await fetch(url, { ...init, headers, signal });
+    if (response.status === 401 && sentToken && sentToken === authToken && url !== "/api/auth/login") emitUnauthorized();
+    if (!response.headers.get("Content-Type")?.includes("application/json")) {
+      throw new Error(`The server returned HTTP ${response.status}. Please retry.`);
+    }
+    const payload = (await response.json()) as ApiResponse<T>;
+    if (!payload.ok) throw new Error(payload.error.message || "Request failed");
+    return payload.data;
+  }, { signal: init?.signal, timeoutMs: !init?.method || init.method === "GET" ? 20_000 : 120_000 });
 }
 
 export async function fetchAttachmentBlob(attachment: AttachmentRef, workspace: string, download = false): Promise<Blob> {
@@ -300,8 +303,8 @@ export function rerun(runId: string, payload: { sandbox?: string; approvalPolicy
   });
 }
 
-export function getRun(runId: string): Promise<{ run: RunRecord; approvals: ApprovalQueueItem[] }> {
-  return request(`/api/runs/${runId}`);
+export function getRun(runId: string, events: "none" | "stderr" = "none"): Promise<{ run: RunRecord; approvals: ApprovalQueueItem[] }> {
+  return request(`/api/runs/${encodeURIComponent(runId)}?events=${events}`);
 }
 
 export function setActiveWorkspace(workspace: string): Promise<{ activeWorkspace: string }> {

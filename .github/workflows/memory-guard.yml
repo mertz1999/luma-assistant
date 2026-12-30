@@ -20,4 +20,5 @@ jobs:
       - run: npm run build -w @luma/server
       - run: npm run verify:memory-guard
       - run: node --import tsx --test apps/server/tests/retired-mcp.test.ts apps/server/tests/projects.test.ts
-      - run: node --test scripts/tests/task-removal.test.cjs
+      - run: node --import tsx --test apps/web/tests/loading.test.ts
+      - run: node --test scripts/tests/task-removal.test.cjs scripts/tests/loading-recovery.test.cjs

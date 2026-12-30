@@ -18,6 +18,7 @@ import { createRequire } from "node:module";
 import cors from "cors";
 import dotenv from "dotenv";
 import express from "express";
+import { jsonCompression } from "./json-compression.js";
 import jwt from "jsonwebtoken";
 import type { IPty } from "node-pty";
 import { openMessageDatabase, type MessageDatabase } from "./message-db.js";
@@ -7250,6 +7251,7 @@ if (desktopMode && !desktopWorkspaces().includes(uiState.activeWorkspace)) {
 }
 
 const app = express();
+app.use("/api", jsonCompression());
 const remoteRelay = cloudSessions ? new RemoteRelay(path.join(dataDir, "remote-devices.sqlite"), JWT_SECRET) : null;
 app.use(express.json({ limit: "5mb" }));
 app.use(
@@ -8718,7 +8720,11 @@ app.get("/api/runs/:runId", (req, res) => {
 
   const approvals = runManager.getApprovals().filter((item) => item.runId === run.id);
   // Detail view may need events; load from disk without permanently caching on the index entry.
-  res.json(apiOk({ run: runWithEvents(run), approvals }));
+  const detail = req.query.events === "none" ? slimRunForIndex(run) : runWithEvents(run);
+  res.json(apiOk({
+    run: req.query.events === "stderr" ? { ...detail, events: detail.events.filter(event => event.source === "stderr") } : detail,
+    approvals,
+  }));
 });
 
 app.get("/api/runs/:runId/messages", (req, res) => {
