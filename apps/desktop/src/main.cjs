@@ -7,7 +7,7 @@ const { pathToFileURL } = require('node:url');
 const { spawnSync, execFile } = require('node:child_process');
 const { normalizeCloudUrl, connectionHost, readSettings, writePrivateJson, canonicalFolder, readFolders, sandboxModes } = require('./config.cjs');
 const { RemoteDesktop } = require('./remote.cjs');
-const { openFileLink } = require('./file-links.cjs');
+const { openFileLink, revealFileLink } = require('./file-links.cjs');
 const { AutomaticWake } = require('./awake.cjs');
 
 app.setName('Luma Desktop');
@@ -315,6 +315,10 @@ function installIpc() {
   const handle = (name, handler) => ipcMain.handle(name, async (event, ...args) => { trustedFrame(event); return handler(...args); });
   handle('luma:state', () => publicState());
   handle('luma:keep-screen-on', setKeepScreenOn);
+  handle('luma:reveal-file', target => {
+    if (settings.mode !== 'local') throw new Error('Switch to This Mac to reveal a local file in Finder.');
+    return revealFileLink(target, readFolders(foldersFile), file => shell.showItemInFolder(file));
+  });
   handle('luma:open-file', target => {
     if (settings.mode !== 'local') throw new Error('Local files can only be opened in This Mac mode.');
     return openFileLink(target, readFolders(foldersFile), file => shell.openPath(file), file => new Promise(resolve => {

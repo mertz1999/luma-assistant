@@ -45,4 +45,10 @@ async function openFileLink(input, folders, openPath, openText) {
   return true;
 }
 
-module.exports = { resolveFileLink, openFileLink };
+function revealFileLink(input, folders, showItemInFolder) {
+  const target = resolveFileLink(input, folders);
+  showItemInFolder(target);
+  return true;
+}
+
+module.exports = { resolveFileLink, openFileLink, revealFileLink };

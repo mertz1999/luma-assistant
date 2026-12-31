@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('lumaDesktop', {
   isLocal: location.hostname === 'local',
   openLocalFile: target => ipcRenderer.invoke('luma:open-file', target),
+  revealLocalFile: target => ipcRenderer.invoke('luma:reveal-file', target),
   getState: () => ipcRenderer.invoke('luma:state'),
   setKeepScreenOn: enabled => ipcRenderer.invoke('luma:keep-screen-on', enabled),
   setDefaultSandbox: mode => ipcRenderer.invoke('luma:set-default-sandbox', mode),

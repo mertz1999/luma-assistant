@@ -4,6 +4,8 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { resolveTextDirection } from "@/lib/textDirection";
 import { cn } from "@/lib/utils";
+import { citationFromUrl, fileCitationScheme, remarkFileCitations } from "@/lib/file-citations";
+import { FileCitation } from "./FileCitation";
 
 export const chatHeaderClass = "relative z-10 hidden h-12 shrink-0 items-center justify-between gap-3 bg-background/95 px-4 shadow-[0_14px_32px_-28px_rgba(0,0,0,0.95)] lg:flex";
 export const chatTimelineClass = "scrollbar-thin min-h-0 flex-1 overflow-auto px-4 pb-4 pt-4 lg:px-8";
@@ -44,14 +46,14 @@ function flattenMarkdownText(children: ReactNode): string {
 
 export function MarkdownMessage({ text, allowImages = true, allowLocalFiles = true }: { text: string; allowImages?: boolean; allowLocalFiles?: boolean }): JSX.Element {
   const [fileError, setFileError] = useState<string | null>(null);
-  const canOpenFiles = allowLocalFiles && Boolean(window.lumaDesktop?.isLocal && window.lumaDesktop.openLocalFile);
+  const canOpenFiles = allowLocalFiles && typeof window !== "undefined" && Boolean(window.lumaDesktop?.isLocal && window.lumaDesktop.openLocalFile);
   const isFileLink = (href: string) => /^(?:file:\/\/|\/(?!\/))/i.test(href);
   const direction = resolveTextDirection(text);
   return (
     <div className="rich-text" dir={direction} lang={direction === "rtl" ? "fa" : undefined}>
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        urlTransform={(url, key) => canOpenFiles && key === "href" && isFileLink(url) ? url : defaultUrlTransform(url)}
+        remarkPlugins={[remarkGfm, remarkFileCitations]}
+        urlTransform={(url, key) => key === "href" && (citationFromUrl(url) || canOpenFiles && isFileLink(url)) ? url : defaultUrlTransform(url)}
         disallowedElements={allowImages ? undefined : ["img"]}
         components={{
           p: ({ children }) => <p className="mb-2 last:mb-0">{children}</p>,
@@ -64,7 +66,11 @@ export function MarkdownMessage({ text, allowImages = true, allowLocalFiles = tr
           blockquote: ({ children }) => (
             <blockquote className="my-2 border-s-2 border-foreground/30 ps-3 italic text-foreground/80">{children}</blockquote>
           ),
-          a: ({ href, children }) => (
+          a: ({ href, children }) => {
+            const citation = citationFromUrl(href);
+            if (citation) return <FileCitation citation={citation} allowLocalFiles={allowLocalFiles} />;
+            if (href?.startsWith(fileCitationScheme)) return <span>{children}</span>;
+            return (
             <a
               href={href}
               onClick={canOpenFiles && href && isFileLink(href) ? (event) => {
@@ -80,7 +86,8 @@ export function MarkdownMessage({ text, allowImages = true, allowLocalFiles = tr
             >
               {children}
             </a>
-          ),
+            );
+          },
           table: ({ children }) => (
             <div className="claude-table my-2 overflow-x-auto rounded-md">
               <table className="min-w-full border-collapse text-xs">{children}</table>
